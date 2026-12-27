@@ -56,6 +56,7 @@ import { TaskPrBadge } from './TaskPrBadge';
 
 interface TaskCardProps {
   task: Task;
+  hasDraft?: boolean;
   taskActions?: TaskActions;
   workspaceId?: string;
   defaultBranch?: string;
@@ -494,6 +495,7 @@ export function summarizeLatestRoundVerdicts(
 
 export const TaskCard = memo(function TaskCard({
   task,
+  hasDraft = false,
   taskActions,
   workspaceId,
   defaultBranch = 'main',
@@ -808,6 +810,14 @@ export const TaskCard = memo(function TaskCard({
             </span>
           )}
           <PriorityIndicator priority={task.priority} locale={locale} t={t} />
+          {hasDraft && !task.mergedSha && (
+            <button type="button" data-testid={`task-draft-${task.id}`}
+              aria-label={t('board.detailDraft.label', { title: task.title })}
+              onClick={event => { event.stopPropagation(); onClick(task.id); }}
+              className="focus-ring rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--accent-fg)] hover:underline">
+              {t('board.draft.short')}
+            </button>
+          )}
           {externalPr ? (
             <span className="inline-flex min-w-0 items-center gap-1 text-[0.625rem] text-[var(--text-muted)]">
               <GitPullRequest className="h-3 w-3 shrink-0" aria-hidden="true" />

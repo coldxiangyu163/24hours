@@ -40,7 +40,7 @@ import {
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { apiClient } from '../../api/client';
-import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
+import { draftKey, useDetailDraftIds, useHasWindowDraft } from '../../store/windowDrafts';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { canReceiveTaskPrompt, dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
@@ -291,6 +291,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const hasDraft = useHasWindowDraft(useAppStore(s => draftKey(s)));
+  const draftIds = useDetailDraftIds(useAppStore(s => draftKey(s, 'detail')));
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const workspaces = useAppStore((s) => s.workspaces);
   const panes = useAppStore((s) => s.panes);
@@ -1862,6 +1863,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                       <TaskCard
                         key={task.id}
                         task={task}
+                        hasDraft={draftIds.has(task.id)}
                         taskActions={taskActions}
                         workspaceId={activeWorkspace.id}
                         defaultBranch={activeWorkspace.defaultBranch}

@@ -19,30 +19,24 @@ import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { canReceiveTaskPrompt, deliveryProblem, deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { feedbackState } from '../../utils/taskFeedback';
 import { nextClientRequestId } from '../../utils/clientRequestId';
-
-interface ResolutionDraft {
-  conclusion: string;
-  evidence: string;
-  headSha?: string;
-  expectedResolvedAt: string | null;
-}
-
-function hasText(draft?: ResolutionDraft) {
-  return Boolean(draft?.conclusion.trim() || draft?.evidence.trim());
-}
+import { hasResolutionText as hasText, type DetailDraft, type ResolutionDraft } from './detailDraft';
 
 // Keep drafts in the drawer, above its tab panels. Each receipt belongs to
 // one entry and the commit the user saw when they started editing it.
-export function useTaskFeedback(task: Task, head: string | undefined, reload: () => Promise<void>) {
+export function useTaskFeedback(
+  task: Task, head: string | undefined, reload: () => Promise<void>, saved: DetailDraft | null,
+) {
   const { t } = useI18n();
   const entries = useMemo(() => getTaskUserFeedback(task), [task.metadata]);
-  const [text, setText] = useState('');
-  const [kind, setKind] = useState<UserFeedbackKind>('requirement');
-  const [attempt, setAttempt] = useState<{ text: string; kind: UserFeedbackKind; id: string }>();
+  const [text, setText] = useState(saved?.note?.text ?? '');
+  const [kind, setKind] = useState<UserFeedbackKind>(saved?.note?.kind ?? 'requirement');
+  const [attempt, setAttempt] = useState(() => saved?.note?.clientRequestId ? {
+    text: saved.note.text, kind: saved.note.kind, id: saved.note.clientRequestId,
+  } : undefined);
   const [adding, setAdding] = useState(false);
   const [openResolution, setOpenResolution] = useState<{ id: string; inHistory: boolean } | null>(null);
   const editing = openResolution?.id ?? null;
-  const [drafts, setDrafts] = useState(new Map<string, ResolutionDraft>());
+  const [drafts, setDrafts] = useState(() => new Map<string, ResolutionDraft>(saved?.resolutions));
   const [saving, setSaving] = useState<string | null>();
   const busy = saving !== undefined;
   const [expanded, setExpanded] = useState(false);
@@ -52,7 +46,12 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
   const closed = task.archived || task.status === 'done' || Boolean(task.mergedSha);
   const [receipt, setReceipt] = useState<HandoffEvent | null>(null);
   const [choice, setChoice] = useState<Recipient>();
-  const dirty = Boolean(text.trim()) || [...drafts.values()].some(hasText);
+  const note = useMemo(() => text.trim() ? {
+    text, kind, ...(attempt?.text === text && attempt.kind === kind ? { clientRequestId: attempt.id } : {}),
+  } : undefined, [text, kind, attempt]);
+  const resolutions = useMemo(() => [...drafts].filter(([, value]) => hasText(value)), [drafts]);
+  const count = (note ? 1 : 0) + resolutions.length;
+  const dirty = count > 0;
 
   function reset() {
     setText('');
@@ -67,12 +66,8 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     setError(undefined);
   }
 
-  useEffect(() => {
-    reset();
-    inFlight.current = false;
-    setSaving(undefined);
-    return () => { session.current++; };
-  }, [task.workspaceId, task.id]);
+  // The owning drawer remounts for a new task, machine, or web session.
+  useEffect(() => () => { session.current++; }, []);
 
   // A detail read may finish after the user starts typing. Fill in a missing
   // SHA once, never replace a pinned one when a new commit arrives.
@@ -80,7 +75,7 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     if (!head || !editing) return;
     setDrafts(current => {
       const draft = current.get(editing);
-      if (!draft || draft.headSha) return current;
+      if (!draft || draft.headSha !== undefined) return current;
       return new Map(current).set(editing, { ...draft, headSha: head });
     });
   }, [editing, head]);
@@ -97,6 +92,18 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     }));
     setOpenResolution({ id, inHistory: !pending.some(entry => entry.id === id) });
     setError(undefined);
+  }
+
+  function resume() {
+    if (closed || busy) return;
+    if (note) {
+      setAdding(true);
+      return;
+    }
+    const id = resolutions[0]?.[0];
+    if (!id || !entries.some(entry => entry.id === id)) return;
+    if (!pending.some(entry => entry.id === id)) setExpanded(true);
+    if (editing !== id) toggleResolution(id);
   }
 
   function changeDraft(id: string, change: Partial<ResolutionDraft>) {
@@ -124,7 +131,7 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     setError(undefined);
     try {
       let result;
-      if (id && draft) {
+      if (id && draft?.headSha) {
         result = await apiClient.resolveUserFeedback(task.workspaceId, task.id, id, {
           conclusion: draft.conclusion.trim(), evidence: draft.evidence.trim(), headSha: draft.headSha,
           expectedResolvedAt: draft.expectedResolvedAt,
@@ -182,7 +189,7 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
   const primary = !openResolution || closed ? pending :
     entries.filter(entry => entry.id === editing ? !openResolution.inHistory : blocksMerge(entry));
   return {
-    task, entries, pending, primary, head, closed, dirty, reset,
+    task, entries, pending, primary, head, closed, dirty, reset, note, resolutions, count, resume,
     receipt, setReceipt, choice, setChoice,
     text, setText, kind, setKind, adding, setAdding,
     editing, drafts, toggleResolution, changeDraft,
@@ -294,7 +301,7 @@ function ResolutionForm({ entry, editor }: { entry: UserFeedbackEntry; editor: E
   const { id } = entry;
   const { head, drafts, changeDraft, busy, error, reload } = editor;
   const draft = drafts.get(id)!;
-  const outdated = Boolean(head && draft.headSha && head !== draft.headSha);
+  const outdated = Boolean(head && draft.headSha !== undefined && head !== draft.headSha);
   const revision = entry.resolution?.resolvedAt ?? null;
   const conflict = revision !== draft.expectedResolvedAt;
   const input = useRef<HTMLTextAreaElement>(null);
@@ -323,7 +330,7 @@ function ResolutionForm({ entry, editor }: { entry: UserFeedbackEntry; editor: E
           value={draft.evidence} onChange={e => changeDraft(id, { evidence: e.target.value })}
           placeholder={t('board.feedback.evidencePlaceholder')} className={field} />
       </label>
-      {(!draft.headSha || !head) && (
+      {(!head || draft.headSha === undefined) && (
         <p data-testid="feedback-resolution-head-pending" className="text-[var(--text-muted)]">
           {t('board.feedback.candidateHeadPending')}{' '}
           <button type="button" className={link} onClick={() => void reload()}>{t('board.feedback.checkAgain')}</button>
@@ -331,7 +338,8 @@ function ResolutionForm({ entry, editor }: { entry: UserFeedbackEntry; editor: E
       )}
       {outdated && (
         <div role="status" className="rounded-md bg-amber-500/10 px-2.5 py-2 leading-relaxed text-amber-800 dark:text-amber-300">
-          {t('board.feedback.headChanged', { before: shortSha(draft.headSha), after: shortSha(head) })}{' '}
+          {draft.headSha === null ? t('board.feedback.unboundDraft') :
+            t('board.feedback.headChanged', { before: shortSha(draft.headSha), after: shortSha(head) })}{' '}
           <button type="button" data-testid="feedback-use-current-head" disabled={busy} className={link}
             onClick={() => changeDraft(id, { headSha: head })}>
             {t('board.feedback.useCurrent', { sha: shortSha(head) })}
@@ -381,7 +389,7 @@ function FeedbackRow({ entry, editor }: { entry: UserFeedbackEntry; editor: Edit
         {!closed && (
           <button type="button" data-testid={`feedback-resolve-${id}`} className={`${link} ml-auto`}
             disabled={busy} aria-expanded={open} onClick={() => toggleResolution(id)}>
-            {t(open ? 'board.feedback.collapse' : saved ? 'board.feedback.resume' :
+            {t(open ? 'board.feedback.collapse' : saved ? 'board.detailDraft.proof' :
               state === 'outdated' ? 'board.feedback.recheck' : resolution ? 'board.feedback.update' : 'board.feedback.resolveTitle')}
           </button>
         )}
@@ -432,7 +440,7 @@ export function TaskFeedbackSection({ editor, sectionRef, pendingNotes }: {
           <button type="button" data-testid="feedback-add-toggle" aria-expanded={adding} disabled={busy}
             className={`${link} ml-auto`} onClick={() => setAdding(!adding)}>
             <MessageSquarePlus aria-hidden="true" className="size-3.5" />
-            {t(adding ? 'board.feedback.collapse' : text.trim() ? 'board.feedback.resume' : 'board.feedback.addSubmit')}
+            {t(adding ? 'board.feedback.collapse' : text.trim() ? 'board.detailDraft.note' : 'board.feedback.addSubmit')}
           </button>
         )}
       </div>

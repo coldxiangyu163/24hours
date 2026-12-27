@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { WINDOW_DRAFT_PREFIX as prefix } from '@24hours/shared';
 import { isHostedWebOrigin, resolveWorkspaceOrderTargetKey } from './storagePrefs';
 import type { AppState } from './types';
@@ -7,13 +7,19 @@ import type { AppState } from './types';
 // workspace snapshots and cross-tab notifications.
 const volatile = new Map<string, string>();
 const subscribers = new Set<() => void>();
+const cancelPending = new Map<string, () => void>();
 let generation = 0;
+let presenceVersion = 0;
+
+function announcePresence() {
+  presenceVersion++;
+  subscribers.forEach(fn => fn());
+}
 
 type Context = Pick<AppState, 'daemonUrl' | 'activeMachineId' | 'activeWorkspace' | 'webAuthSession' | 'webSessionExit'>;
 
-export function draftKey(state: Context, kind = 'new-task'): string | null {
-  const workspace = state.activeWorkspace;
-  if (!workspace || state.webSessionExit || typeof window === 'undefined') return null;
+export function draftKey(state: Context, kind = 'new-task', workspaceId = state.activeWorkspace?.id): string | null {
+  if (!workspaceId || state.webSessionExit || typeof window === 'undefined') return null;
   const hosted = !window.twentyFourHours && isHostedWebOrigin(window.location);
   const session = state.webAuthSession;
   const initialScope = hosted && !session && typeof document !== 'undefined'
@@ -21,11 +27,25 @@ export function draftKey(state: Context, kind = 'new-task'): string | null {
   const scope = hosted ? initialScope ?? (session?.authRequired ? session.draftScope : 'anonymous') : undefined;
   const temporary = hosted && (!scope || (!session && !initialScope));
   const host = resolveWorkspaceOrderTargetKey(state);
-  return (temporary ? 'memory:' : '') + prefix + JSON.stringify([scope, host, workspace.id, kind]);
+  return (temporary ? 'memory:' : '') + prefix + JSON.stringify([scope, host, workspaceId, kind]);
 }
 
 export function draftGeneration() {
   return generation;
+}
+
+export function detailDraftKey(state: Context, task: { workspaceId: string; id: string }) {
+  const scope = draftKey(state, 'detail', task.workspaceId);
+  return scope ? scope + '/' + task.id : null;
+}
+
+export function removeDetailDraft(state: Context, workspaceId: string, id: string) {
+  const key = detailDraftKey(state, { workspaceId, id });
+  if (!key) return;
+  // A deletion can arrive between a keystroke and its debounced write.
+  // Unmounting the old drawer must not recreate the removed draft.
+  cancelPending.get(key)?.();
+  if (readValue(key)) writeWindowDraft(key, null, generation);
 }
 
 function readValue(key: string | null): string | null {
@@ -44,6 +64,24 @@ export function readWindowDraft(key: string | null): unknown {
 function subscribe(listener: () => void) {
   subscribers.add(listener);
   return () => { subscribers.delete(listener); };
+}
+
+// A board with many cards needs one subscription, not a storage read
+// for each card on every terminal event. Enumerate keys only on add/remove.
+export function useDetailDraftIds(scope: string | null) {
+  const version = useSyncExternalStore(subscribe, () => presenceVersion, () => 0);
+  return useMemo(() => {
+    const ids = new Set<string>();
+    if (!scope) return ids;
+    const start = scope + '/';
+    const add = (key: string | null) => { if (key?.startsWith(start)) ids.add(key.slice(start.length)); };
+    volatile.forEach((_, key) => add(key));
+    try {
+      const storage = window.sessionStorage;
+      for (let i = 0; i < storage.length; i++) add(storage.key(i));
+    } catch { /* memory-only mode */ }
+    return ids;
+  }, [scope, version]);
 }
 
 export function useHasWindowDraft(key: string | null) {
@@ -67,7 +105,7 @@ export function writeWindowDraft(key: string | null, value: object | null, opene
   }
   if (!stored && text !== null) volatile.set(key, text);
   else volatile.delete(key);
-  if (Boolean(before) !== Boolean(text)) subscribers.forEach(fn => fn());
+  if (Boolean(before) !== Boolean(text)) announcePresence();
   return stored;
 }
 
@@ -81,7 +119,7 @@ export function clearWindowDrafts() {
       if (key?.startsWith(prefix)) storage.removeItem(key);
     }
   } catch { /* an unavailable store was never required for composing */ }
-  subscribers.forEach(fn => fn());
+  announcePresence();
 }
 
 // Avoid synchronous storage writes per keystroke. Flush on close, refresh or
@@ -96,10 +134,13 @@ export function useWindowDraft(key: string | null, value: object | null, immedia
       pending.current = null;
       write?.();
     };
+    const cancel = () => { pending.current = null; };
+    if (key) cancelPending.set(key, cancel);
     window.addEventListener('pagehide', flush);
     const onHide = () => { if (document.hidden) flush(); };
     document.addEventListener('visibilitychange', onHide);
     return () => {
+      if (key && cancelPending.get(key) === cancel) cancelPending.delete(key);
       window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', onHide);
       flush();

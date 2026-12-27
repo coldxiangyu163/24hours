@@ -1377,3 +1377,69 @@ body,
     min-height: 44px;
   }
 }
+
+/* Keep the current task, status and actions on one line in a short
+   landscape drawer, leaving room to edit above the software keyboard. */
+@media (height < 28rem) {
+  .task-detail-header {
+    min-height: 44px;
+    padding: 3px 8px;
+    gap: 3px;
+  }
+
+  .task-detail-header + [role="tablist"],
+  .task-detail-header + [role="tablist"] > button {
+    min-height: 36px;
+  }
+
+  .task-detail-tools {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+
+  .task-detail-jump {
+    justify-content: center;
+  }
+
+  .task-detail-jump :is(span, svg:last-child),
+  .task-detail-heading > button > span {
+    display: none;
+  }
+
+  @container (width >= 420px) {
+    .task-detail-header, .task-detail-heading, .task-detail-controls {
+      flex-wrap: nowrap;
+    }
+
+    .task-detail-heading {
+      display: flex;
+      flex: 1 1 auto;
+      gap: 4px;
+    }
+
+    .task-detail-controls {
+      order: initial;
+      width: auto;
+      flex: 1 1 auto;
+      gap: 4px;
+    }
+
+    .task-detail-controls > :is(div, select, span) {
+      min-width: 0;
+      flex-shrink: 1;
+    }
+
+    .task-detail-controls :is(span > span, select) {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+}
+
+@media (height < 28rem) and (pointer: coarse) {
+  .task-detail-tools > button, .task-detail-header + [role="tablist"] > button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

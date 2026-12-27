@@ -1,3 +1,4 @@
+import { removeDetailDraft } from './windowDrafts';
 import type { StoreApi } from 'zustand';
 import {
   DEFAULT_PTY_COLS,
@@ -1538,6 +1539,9 @@ export function mergeTaskUpdate(tasks: Task[], task: Task): Task[] {
 }
 
 export function recordTaskChange(wid: string, id: string, task: Task | null): void {
+  if (boundStore && (!task || task.archived || task.status === 'done' || task.mergedSha)) {
+    removeDetailDraft(boundStore.getState(), wid, id);
+  }
   for (const read of syncState.snapshots) if (read.workspaceId === wid) read.tasks.set(id, task);
 }
 

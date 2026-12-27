@@ -61,6 +61,9 @@ import {
   type TranslationParams,
 } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
+import { detailDraftKey, useWindowDraft } from '../../store/windowDrafts';
+import { readDetailDraft, type DetailDraft } from './detailDraft';
+import { recipientRef } from './taskDraft';
 import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
@@ -356,7 +359,13 @@ function useTaskText(id: string, remote: string) {
   };
 }
 
-export function TaskDetailDrawer({
+export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
+  const scope = useAppStore(state => detailDraftKey(state, props.task));
+  return <TaskEditor key={scope ?? props.task.id} {...props} scope={scope} />;
+}
+
+function TaskEditor({
+  scope,
   task,
   taskActions,
   scrollToMergeGate = false,
@@ -364,7 +373,8 @@ export function TaskDetailDrawer({
   initialAction = null,
   onInitialActionConsumed,
   onClose,
-}: TaskDetailDrawerProps) {
+}: TaskDetailDrawerProps & { scope: string | null }) {
+  const [saved] = useState(() => readDetailDraft(scope, task));
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const updateTask = useAppStore((s) => s.updateTask);
@@ -377,7 +387,7 @@ export function TaskDetailDrawer({
   const drawerTabs = externalPr ? EXTERNAL_PR_DRAWER_TABS : DRAWER_TABS;
 
   const initialTab = !externalPr && initialAction !== 'feedback' &&
-    (scrollToMergeGate || isCandidateReady(task)) ? 'changes' : 'overview';
+    (scrollToMergeGate || (!saved && isCandidateReady(task))) ? 'changes' : 'overview';
   const [activeTab, setActiveTab] = useState<DrawerTabId>(initialTab);
   const tabIdPrefix = useId();
   const activeTaskIdRef = useRef(task.id);
@@ -465,14 +475,28 @@ export function TaskDetailDrawer({
   // Record review verdict form
   const [reviewFormOpen, setReviewFormOpen] = useState(false);
   const [reviewDecision, setReviewDecision] = useState<PulledReviewVerdict['detectedDecision']>();
-  const [reviewSummary, setReviewSummary] = useState('');
-  const [reviewerPaneId, setReviewerPaneId] = useState('');
+  const [reviewSummary, setReviewSummary] = useState(saved?.review?.summary ?? '');
+  const [reviewer, setReviewer] = useState<Recipient | null>(saved?.review?.reviewer ?? null);
+  const panes = activeWorkspace?.panes ?? [];
+  const agents = panes.filter(canReceiveTaskPrompt);
+  const reviewPanes = agents.filter(p => p.role === 'review');
+  const reviewPane = reviewPanes[0];
+  const advisorPane = preferredPaneForRole(panes, 'advisor');
+  const selectedReviewer = reviewer ? panes.find(p => matchesRecipient(p, reviewer))
+    : reviewPane ?? panes.find(p => p.role === 'review') ?? advisorPane ?? panes[0];
+  const reviewerPaneId = selectedReviewer?.id ?? '';
+  const reviewerMissing = Boolean(reviewer && !selectedReviewer);
+  useEffect(() => {
+    if (!reviewer && selectedReviewer && (reviewSummary.trim() || reviewDecision)) {
+      setReviewer(recipientRef(selectedReviewer));
+    }
+  }, [reviewer, selectedReviewer, reviewSummary, reviewDecision]);
   const [pullingFromPane, setPullingFromPane] = useState(false);
   const reviewRevision = useRef(0);
   const invalidatePull = () => { reviewRevision.current++; setPullingFromPane(false); };
   const boundReview = Boolean(task.branchName || task.worktreePath);
   const [viewedDiffHead, setViewedDiffHead] = useState<string>();
-  const [reviewHead, setReviewHead] = useState<string>();
+  const [reviewHead, setReviewHead] = useState(saved?.review?.headSha);
   const [checkedHead, setCheckedHead] = useState<string>();
   const [headRefresh, setHeadRefresh] = useState(0);
   const [headError, setHeadError] = useState(false);
@@ -483,21 +507,26 @@ export function TaskDetailDrawer({
     setHeadError(false);
     // A draft pins its original commit. Otherwise start at the last diff the reviewer actually opened.
     const pinned = reviewSummary.trim() || reviewDecision ? reviewHead : undefined;
+    const unboundDraft = saved?.review && !saved.review.headSha && headRefresh === 0 && reviewSummary.trim();
     void apiClient.getTaskDiff(task.workspaceId, task.id, { maxLines: 1 }).then((diff) => {
       if (!alive) return;
-      setReviewHead(pinned ?? viewedDiffHead ?? diff.headSha);
+      setReviewHead(unboundDraft ? undefined : pinned ?? viewedDiffHead ?? diff.headSha);
       setCheckedHead(diff.headSha);
       setHeadError(!diff.headSha);
     }, () => { if (alive) setHeadError(true); });
     return () => { alive = false; };
-  }, [task.id, task.workspaceId, boundReview, reviewFormOpen, activeTab, viewedDiffHead, headRefresh]);
+  }, [task.id, task.workspaceId, task.currentHeadSha, boundReview, reviewFormOpen, activeTab, viewedDiffHead, headRefresh]);
   useEffect(() => {
     invalidatePull();
     return () => { reviewRevision.current++; };
   }, [task.id, reviewerPaneId, reviewFormOpen]);
   const headChanged = Boolean(checkedHead && checkedHead !== reviewHead);
   const headReady = !boundReview || Boolean(checkedHead && !headChanged);
-  const reviewReady = Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
+  const reviewClosed = task.archived || task.status === 'done' || Boolean(task.mergedSha);
+  const reviewReady = !reviewClosed && Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
+  useEffect(() => {
+    if (reviewerMissing || reviewClosed || headChanged) setReviewDecision(undefined);
+  }, [reviewerMissing, reviewClosed, headChanged]);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
@@ -507,8 +536,6 @@ export function TaskDetailDrawer({
 
   const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
-  const panes = activeWorkspace?.panes ?? [];
-  const agents = panes.filter(canReceiveTaskPrompt);
   const devPanes = agents.filter(p => p.role === 'dev');
   const manualDev = !devPanes.length && panes.some(p => !canReceiveTaskPrompt(p) && (p.role === 'dev' || p.role === 'advisor'));
   const instructions = description.trim().split(/\r?\n/, 1)[0] === title.trim() ? description.trim()
@@ -522,9 +549,6 @@ export function TaskDetailDrawer({
     ? { blocked: true, hint: t('board.delivery.recipientChanged') }
     : dispatchNotice(dispatchPane, runtimes, locale);
   useEffect(() => setDispatchChoice(null), [task.id, task.assignedPaneId]);
-  const reviewPanes = agents.filter(p => p.role === 'review');
-  const reviewPane = reviewPanes[0];
-  const advisorPane = preferredPaneForRole(panes, 'advisor');
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
   const headerTargetPane = resolveTaskTargetPane(task, panes);
 
@@ -535,28 +559,6 @@ export function TaskDetailDrawer({
   useEffect(() => {
     setStatus(task.status);
   }, [task.id, task.status]);
-
-  // Context-smart tab selection when switching tasks
-  useEffect(() => {
-    setActiveTab(initialTab);
-    setWideOverride(null);
-    setMergeDraftDirty(false);
-    setMergeSummary(null);
-    setNewLabelInput('');
-    setOtherWorkflowOpen(false);
-    setExpandedVerifySteps({});
-    setReviewFormOpen(false);
-    setReviewDecision(undefined);
-    setReviewHead(undefined);
-    setViewedDiffHead(undefined);
-    setAdvisorPromptOpen(false);
-    setReviewSummary('');
-    setAdvisorPrompt('');
-    setEvents([]);
-    setInspecting(undefined);
-    setOlderReceipts([]);
-    setFocusFeedback(false);
-  }, [task.id]);
 
   useEffect(() => {
     if (task.currentHeadSha && mergeSummary?.headSha && task.currentHeadSha !== mergeSummary.headSha) {
@@ -614,13 +616,6 @@ export function TaskDetailDrawer({
     });
   }, [task.lastVerifyResult]);
 
-  useEffect(() => {
-    if (!panes.some((pane) => pane.id === reviewerPaneId)) {
-      const preferred = reviewPane ?? panes.find(p => p.role === 'review') ?? advisorPane ?? panes[0];
-      setReviewerPaneId(preferred?.id ?? '');
-    }
-  }, [reviewerPaneId, reviewPane, advisorPane, panes]);
-
   const loadDetail = useCallback(async () => {
     const request = ++activityRequest.current;
     setActivityStatus('loading');
@@ -657,7 +652,27 @@ export function TaskDetailDrawer({
     previous.current = { queueOpen, connected };
   }, [queueOpen, connected, loadDetail]);
 
-  const feedback = useTaskFeedback(task, task.currentHeadSha ?? mergeSummary?.headSha, loadDetail);
+  const feedback = useTaskFeedback(task, task.currentHeadSha ?? mergeSummary?.headSha, loadDetail, saved);
+  const detailSnapshot = useMemo<DetailDraft | null>(() => {
+    if (feedback.closed || (!feedback.dirty && !reviewSummary.trim())) return null;
+    return {
+      createdAt: task.createdAt,
+      note: feedback.note,
+      resolutions: feedback.resolutions,
+      review: reviewSummary.trim() ? { summary: reviewSummary, reviewer, headSha: reviewHead } : undefined,
+    };
+  }, [task.createdAt, feedback.closed, feedback.dirty, feedback.note, feedback.resolutions, reviewSummary, reviewer, reviewHead]);
+  const localDraft = useWindowDraft(scope, detailSnapshot, feedback.busy || sendingFromDrawer);
+  const resumeFeedback = () => {
+    setAdvisorPromptOpen(false);
+    setReviewFormOpen(false);
+    feedback.resume();
+    requestAnimationFrame(() => {
+      const input = feedbackSection.current?.querySelector<HTMLTextAreaElement>('textarea');
+      input?.focus({ preventScroll: true });
+      input?.scrollIntoView?.({ block: 'center' });
+    });
+  };
 
   useEffect(() => {
     if (!focusFeedback || activeTab !== 'overview') return;
@@ -715,7 +730,9 @@ export function TaskDetailDrawer({
   const isDirty = title.trim() !== task.title || description !== task.description;
   const savedConclusion = task.conclusion ?? '';
   const conclusionDirty = conclusionInput.trim() !== savedConclusion.trim();
-  const hasUnsavedChanges = feedback.dirty || mergeDraftDirty || isDirty || conclusionDirty || Boolean(reviewSummary.trim() || advisorPrompt.trim() || newLabelInput.trim());
+  const otherChanges = mergeDraftDirty || isDirty || conclusionDirty || Boolean(advisorPrompt.trim() || newLabelInput.trim());
+  const hasUnsavedChanges = feedback.dirty || Boolean(reviewSummary.trim()) || otherChanges;
+  const canKeepDraft = Boolean(scope && detailSnapshot && !otherChanges && !feedback.busy && !sendingFromDrawer);
 
   const handleBeforeClose = useCallback((action = closeDrawer) => {
     if (hasUnsavedChanges) {
@@ -1042,7 +1059,7 @@ export function TaskDetailDrawer({
   };
 
   const handleSubmitReview = async () => {
-    if (!activeWorkspace || !reviewReady || !reviewDecision) return;
+    if (!activeWorkspace || !reviewReady || !reviewDecision || dispatching || pullingFromPane) return;
     setDispatching(true);
     try {
       const routing = resolveReviewSubmitRouting({
@@ -1280,16 +1297,26 @@ export function TaskDetailDrawer({
           }} /> : <ConfirmDialog
           open={discardAction !== null}
           manageFocus
-          title={t('board.drawer.discardDialog.title')}
-          description={t('board.drawer.discardDialog.desc')}
-          confirmLabel={t('board.drawer.discardDialog.confirm')}
+          title={t(canKeepDraft ? 'board.detailDraft.leaveTitle' : 'board.drawer.discardDialog.title')}
+          description={t(canKeepDraft ? (localDraft.volatileOnly ? 'board.draft.volatile' : 'board.detailDraft.leaveHint') : 'board.drawer.discardDialog.desc')}
+          confirmLabel={t(canKeepDraft ? 'board.draft.discard' : 'board.drawer.discardDialog.confirm')}
+          alternativeAction={canKeepDraft ? {
+            label: t('board.detailDraft.keep'),
+            onClick: () => {
+              suppressConclusionBlurSaveRef.current = true;
+              setDiscardAction(null);
+              discardAction?.();
+            },
+          } : undefined}
           cancelLabel={t('board.drawer.discardDialog.cancel')}
           onConfirm={() => {
             suppressConclusionBlurSaveRef.current = true;
             setTitle(task.title);
             setDescription(task.description);
             setConclusionInput(task.conclusion ?? '');
+            localDraft.clear();
             setReviewSummary('');
+            setReviewDecision(undefined);
             setAdvisorPrompt('');
             setNewLabelInput('');
             feedback.reset();
@@ -1304,8 +1331,8 @@ export function TaskDetailDrawer({
       }
     >
         {/* Sticky header */}
-        <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
-          <div className="contents min-w-0 flex-wrap items-center gap-2 @[36rem]:flex">
+        <header className="task-detail-header flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 @[24rem]:px-5">
+          <div className="task-detail-heading contents min-w-0 flex-wrap items-center gap-2 @[36rem]:flex">
             <BackToInbox workspaceId={task.workspaceId} itemId={task.id} beforeLeave={holdConclusionSave}
               onLeave={open => requestLeave(() => { closeDrawer(); open(); })} />
             {activeTab !== 'overview' && (
@@ -1333,7 +1360,7 @@ export function TaskDetailDrawer({
               />
             </div>
 
-            <div className={`order-last flex w-full min-w-0 flex-wrap items-center gap-1.5 @[36rem]:order-none @[36rem]:w-auto ${activeTab !== 'overview' ? '[@media(max-height:28rem)]:hidden' : ''}`}>
+            <div className={`task-detail-controls order-last flex w-full min-w-0 flex-wrap items-center gap-1.5 @[36rem]:order-none @[36rem]:w-auto ${activeTab !== 'overview' ? '[@media(max-height:28rem)]:hidden' : ''}`}>
               <div className="relative inline-flex min-w-0 max-w-[46%] items-center @[36rem]:max-w-none">
                 <span
                   aria-hidden="true"
@@ -1400,17 +1427,18 @@ export function TaskDetailDrawer({
             </div>
           </div>
 
-          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+          <div className="task-detail-tools ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
             {/* Persistent One-Click Jump to Task Terminal (available across all drawer tabs) */}
             {headerTargetPane && (
               <button
                 type="button"
                 data-testid="drawer-header-jump-pane"
+                aria-label={t('board.drawer.openTerminal', { name: headerTargetPane.name })}
                 onPointerDown={holdConclusionSave}
                 onMouseDown={holdConclusionSave}
                 onClick={() => openTerminal(headerTargetPane.id)}
                 title={t('board.drawer.jumpToPaneTitle', { name: headerTargetPane.name })}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="task-detail-jump inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-2 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Terminal className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                 <span className="sr-only max-w-24 truncate @[28rem]:not-sr-only">
@@ -1603,6 +1631,23 @@ export function TaskDetailDrawer({
             data-testid="drawer-panel-overview"
             className="focus-ring-inset min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 [overflow-wrap:anywhere] @[24rem]:px-5"
           >
+            {detailSnapshot && (saved || localDraft.volatileOnly || (!reviewFormOpen && reviewSummary.trim())) && (
+              <div data-testid="detail-draft-resume" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 px-3 py-2 text-xs text-[var(--text-secondary)]">
+                <span role="status">{t(localDraft.volatileOnly ? 'board.draft.volatile' : 'board.detailDraft.restored')}</span>
+                {feedback.dirty && <button type="button" data-testid="detail-resume-feedback" disabled={feedback.busy}
+                  onClick={resumeFeedback} className="focus-ring min-h-7 font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-10">
+                  {t('board.detailDraft.feedback', { count: feedback.count })}
+                </button>}
+                {reviewSummary.trim() && <button type="button" data-testid="detail-resume-review"
+                  onClick={() => {
+                    setAdvisorPromptOpen(false);
+                    setReviewFormOpen(true);
+                    if (reviewFormOpen) reviewInput.current?.focus();
+                  }} className="focus-ring min-h-7 font-medium text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-10">
+                  {t('board.detailDraft.review')}
+                </button>}
+              </div>
+            )}
             {/* Inline-Editable Borderless Hero Title + Description */}
             <div
               className="space-y-1.5"
@@ -1886,25 +1931,51 @@ export function TaskDetailDrawer({
                   className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
                 >
                   {boundReview && (
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                      <code className="break-all">{headError ? t('board.drawer.verdict.headError') : reviewHead || '…'}</code>
-                      {headChanged && <span role="alert">{t('board.drawer.verdict.changed')}</span>}
-                      <button type="button" className="underline" onClick={() => {
+                    <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed ${headChanged
+                      ? 'rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-amber-800 dark:text-amber-300'
+                      : 'text-[var(--text-secondary)]'}`}>
+                      {headError ? <span role="status">{t('board.drawer.verdict.headError')}</span> : (
+                        <details className="min-w-0 max-w-full open:w-full" key={checkedHead}>
+                          <summary className="focus-ring cursor-pointer rounded-sm">
+                            {t('board.feedback.boundSha')}{' '}
+                            <span className="font-mono-code">{reviewHead ? shortSha(reviewHead) : checkedHead ? '—' : '…'}</span>
+                            {headChanged && <><ArrowRight aria-hidden="true" className="mx-1 inline size-3.5" />
+                              <span className="font-mono-code">{shortSha(checkedHead)}</span></>}
+                            <span className="sr-only">{t('board.detailDraft.fullCommits')}</span>
+                          </summary>
+                          <div className="mt-1.5 grid min-w-0 gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-2 text-[var(--text-secondary)]">
+                            {reviewHead && <code className="select-all break-all">{reviewHead}</code>}
+                            {headChanged && <code className="select-all break-all">{checkedHead}</code>}
+                          </div>
+                        </details>
+                      )}
+                      {headChanged && <span role="alert" className="w-full">{t('board.drawer.verdict.changed')}</span>}
+                      <button type="button" data-testid="review-check-current" className="focus-ring min-h-6 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9" onClick={() => {
                         invalidatePull();
                         setReviewDecision(undefined);
                         setReviewHead(undefined);
                         setViewedDiffHead(undefined);
                         setHeadRefresh((v) => v + 1);
                       }}>{t('board.drawer.verdict.reload')}</button>
+                      {headChanged && <button type="button" data-testid="review-view-changes"
+                        className="focus-ring min-h-6 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9"
+                        onClick={() => setActiveTab('changes')}>{t('board.detailDraft.changes')}</button>}
                     </div>
                   )}
                   <div className="grid grid-cols-1 gap-2 @[28rem]:grid-cols-2">
                     <select
+                      data-testid="reviewer-select"
+                      disabled={sendingFromDrawer || reviewClosed}
                       aria-label={t('board.drawer.verdict.reviewer')}
                       value={reviewerPaneId}
-                      onChange={(e) => { invalidatePull(); setReviewerPaneId(e.target.value); setReviewDecision(undefined); }}
+                      onChange={(e) => {
+                        invalidatePull();
+                        setReviewer(recipientRef(panes.find(p => p.id === e.target.value)));
+                        setReviewDecision(undefined);
+                      }}
                       className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none"
                     >
+                      {reviewerMissing && <option value="" disabled>{t('board.delivery.choose')}</option>}
                       {panes.map((p) => (
                         <option key={p.id} value={p.id}>
                           {formatPaneWithRole(p, locale)}
@@ -1914,7 +1985,7 @@ export function TaskDetailDrawer({
                     <select
                       data-testid="review-decision-select"
                       aria-label={t('board.drawer.verdict.decision')}
-                      disabled={!headReady}
+                      disabled={sendingFromDrawer || reviewClosed || !headReady || reviewerMissing}
                       value={reviewDecision ?? ''}
                       onChange={(e) => {
                         invalidatePull();
@@ -1930,6 +2001,12 @@ export function TaskDetailDrawer({
                       <option value="escalated">{t('board.verdict.option.escalated')}</option>
                     </select>
                   </div>
+                  {reviewerMissing && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
+                    {t('board.detailDraft.reselect')}
+                  </p>}
+                  {saved?.review && reviewSummary.trim() && !reviewDecision && !headChanged && !reviewerMissing && (
+                    <p className="text-xs text-[var(--text-secondary)]">{t('board.detailDraft.verdict')}</p>
+                  )}
                   {panes.length === 0 && (
                     <p className="text-xs text-[var(--text-secondary)]">{t('board.drawer.verdict.noPanes')}</p>
                   )}
@@ -1938,6 +2015,7 @@ export function TaskDetailDrawer({
                     aria-label={t('board.drawer.verdict.summary')}
                     rows={3}
                     data-testid="review-summary-input"
+                    disabled={sendingFromDrawer || reviewClosed}
                     value={reviewSummary}
                     onChange={(e) => { invalidatePull(); setReviewSummary(e.target.value); }}
                     placeholder={t('board.drawer.verdict.placeholder')}
@@ -1959,7 +2037,7 @@ export function TaskDetailDrawer({
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
-                      disabled={!reviewerPaneId || pullingFromPane || !headReady}
+                      disabled={sendingFromDrawer || reviewClosed || !reviewerPaneId || pullingFromPane || !headReady}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
@@ -1974,10 +2052,10 @@ export function TaskDetailDrawer({
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                       <button
                         type="button"
-                        onClick={() => { setReviewSummary(''); setReviewDecision(undefined); setReviewFormOpen(false); }}
+                        onClick={() => { invalidatePull(); setReviewDecision(undefined); setReviewFormOpen(false); }}
                         className="h-7 rounded-md px-2.5 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
-                        {t('common.cancel')}
+                        {t(reviewSummary.trim() ? 'board.draft.later' : 'common.cancel')}
                       </button>
                       <button
                         type="button"

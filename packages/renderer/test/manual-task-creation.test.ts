@@ -14,7 +14,7 @@ import type {
 } from '@24hours/shared';
 import { apiClient } from '../src/api/client';
 import { BoardView } from '../src/components/board/BoardView';
-import { clearWindowDrafts, draftKey, readWindowDraft } from '../src/store/windowDrafts';
+import { clearWindowDrafts, detailDraftKey, draftKey, readWindowDraft } from '../src/store/windowDrafts';
 import { NewTaskModal } from '../src/components/board/NewTaskModal';
 import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TopBar } from '../src/components/layout/TopBar';
@@ -1415,6 +1415,126 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     await click(byId('close-task-drawer'));
     await click(byId('confirm-dialog-confirm'));
     expect(useAppStore.getState().selectedTaskId).toBeNull();
+  });
+
+  it('keeps feedback drafts per task without sending them, pins old evidence, and discards only on confirmation', async () => {
+    const original = 'a'.repeat(40);
+    const latest = 'b'.repeat(40);
+    const feedback = { id: 'requirement', text: 'Check both', kind: 'requirement', status: 'open', createdAt: timestamp };
+    const task = makeTask(workspace.id, { title: 'Proof', currentHeadSha: original, metadata: { userFeedback: [feedback] } });
+    const other = makeTask(workspace.id, { title: 'Other' }, 'other');
+    const save = vi.spyOn(apiClient, 'resolveUserFeedback');
+    const add = vi.spyOn(apiClient, 'addUserFeedback');
+    vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async (_, id) => ({
+      task: useAppStore.getState().tasks.find(t => t.id === id)!, events: [], handoffs: [],
+    }));
+    await act(() => { useAppStore.setState({ tasks: [task, other], selectedTaskId: task.id }); });
+    const key = detailDraftKey(useAppStore.getState(), task);
+    await click(byId('feedback-resolve-requirement'));
+    await fill(byId('feedback-resolution-evidence'), 'Captured at original SHA');
+    await click(byId('feedback-add-toggle'));
+    await click(byId('feedback-kind-suggestion'));
+    await fill(byId('feedback-input'), 'Another suggestion');
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-alternative'));
+    expect(readWindowDraft(key)).toMatchObject({
+      note: { text: 'Another suggestion', kind: 'suggestion' },
+      resolutions: [['requirement', { evidence: 'Captured at original SHA', headSha: original }]],
+    });
+    await click(byId('task-card-' + other.id));
+    expect(container.querySelector('[data-testid="detail-draft-resume"]')).toBeNull();
+    await click(byId('close-task-drawer'));
+    await act(() => { useAppStore.setState({ tasks: [{ ...task, currentHeadSha: latest }, other] }); });
+    await click(byId('task-draft-' + task.id));
+    await click(byId('detail-resume-feedback'));
+    expect(byId<HTMLTextAreaElement>('feedback-input').value).toBe('Another suggestion');
+    expect(byId<HTMLInputElement>('feedback-kind-suggestion').checked).toBe(true);
+    await click(byId('feedback-resolve-requirement'));
+    expect(byId<HTMLTextAreaElement>('feedback-resolution-evidence').value).toBe('Captured at original SHA');
+    expect(byId<HTMLButtonElement>('feedback-resolve-submit').disabled).toBe(true);
+    await click(byId('feedback-use-current-head'));
+    expect(add).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-confirm'));
+    expect(readWindowDraft(key)).toBeNull();
+    expect(container.querySelector('[data-testid="task-draft-' + task.id + '"]')).toBeNull();
+  });
+
+  it('cannot write a pending feedback draft back after another client deletes the task', async () => {
+    const task = makeTask(workspace.id, { title: 'Delete while typing' });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    await act(() => { useAppStore.setState({ tasks: [task], selectedTaskId: task.id }); });
+    const key = detailDraftKey(useAppStore.getState(), task);
+    await click(byId('feedback-add-toggle'));
+    await fill(byId('feedback-input'), 'Original feedback');
+    await act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(readWindowDraft(key)).toMatchObject({ note: { text: 'Original feedback' } });
+    await fill(byId('feedback-input'), 'Another keystroke');
+    await act(() => {
+      useAppStore.getState().handleWsEvent({
+        type: 'board:updated', workspaceId: workspace.id, reason: 'task_deleted', taskId: task.id, ts: timestamp,
+      });
+    });
+    await act(() => { window.dispatchEvent(new Event('pagehide')); });
+    expect(readWindowDraft(key)).toBeNull();
+  });
+
+  it('requires explicit confirmation for restored evidence that had no candidate when the window closed', async () => {
+    const task = makeTask(workspace.id, { title: 'Awaiting commit', metadata: { userFeedback: [
+      { id: 'q', text: 'Check focus', kind: 'requirement', status: 'open', createdAt: timestamp },
+    ] } });
+    const detail = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    await act(() => { useAppStore.setState({ tasks: [task], selectedTaskId: task.id }); });
+    await click(byId('feedback-resolve-q'));
+    await fill(byId('feedback-resolution-conclusion'), 'Check');
+    await fill(byId('feedback-resolution-evidence'), 'Capture');
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-alternative'));
+    const known = { ...task, currentHeadSha: 'a'.repeat(40) };
+    detail.mockResolvedValue({ task: known, events: [], handoffs: [] });
+    await act(() => { useAppStore.setState({ tasks: [known] }); });
+    await click(byId('task-draft-' + task.id));
+    await click(byId('detail-resume-feedback'));
+    expect(byId<HTMLButtonElement>('feedback-resolve-submit').disabled).toBe(true);
+    await click(byId('feedback-use-current-head'));
+    expect(byId<HTMLButtonElement>('feedback-resolve-submit').disabled).toBe(false);
+  });
+
+  it('restores review text without an approval and blocks a reassigned reviewer until reselected', async () => {
+    const team = makeWorkspace('review-draft-team', ['dev', 'review']);
+    team.panes[1].env = { API_KEY: 'private-review-env' };
+    const task = makeTask(team.id, { title: 'Review after reload', status: 'review', branchName: 'task/1' });
+    const headSha = 'a'.repeat(40);
+    vi.spyOn(apiClient, 'getTaskDiff').mockResolvedValue({ headSha } as Awaited<ReturnType<typeof apiClient.getTaskDiff>>);
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const record = vi.fn().mockResolvedValue(true);
+    await act(() => { activate(team); useAppStore.setState({ tasks: [task], selectedTaskId: task.id, recordReview: record }); });
+    await click(byId('task-record-review-toggle'));
+    await fill(byId('review-summary-input'), 'All checks passed');
+    await fill(byId('review-decision-select'), 'approved');
+    expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(false);
+    const key = detailDraftKey(useAppStore.getState(), task);
+    await click(byId('close-task-drawer'));
+    await click(byId('confirm-dialog-alternative'));
+    const saved = readWindowDraft(key);
+    expect(saved).toMatchObject({ review: { summary: 'All checks passed', headSha } });
+    expect(JSON.stringify(saved)).not.toMatch(/approved|private-review-env/);
+    await act(() => activate({ ...team, panes: team.panes.map(p => ({ ...p, adapterId: 'codex' })) }));
+    await click(byId('task-draft-' + task.id));
+    await click(byId('detail-resume-review'));
+    expect(byId<HTMLSelectElement>('reviewer-select').value).toBe('');
+    expect(byId<HTMLSelectElement>('review-decision-select').value).toBe('');
+    expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('All checks passed');
+    expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(true);
+    expect(record).not.toHaveBeenCalled();
+    await fill(byId('reviewer-select'), team.panes[1].id);
+    await fill(byId('review-decision-select'), 'approved');
+    await click(byId('submit-review-verdict'));
+    expect(record).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      reviewerPaneId: team.panes[1].id, headSha, summary: 'All checks passed', decision: 'approved',
+    }));
+    expect(readWindowDraft(key)).toBeNull();
   });
 
   it('uses the current owner for saved feedback and quick review, and preserves a deliberate change of recipient', async () => {
