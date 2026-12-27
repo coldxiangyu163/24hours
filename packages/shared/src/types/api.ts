@@ -977,6 +977,8 @@ export interface RecordReviewRequest {
   /** A single save action, shared by all retries for this task. */
   clientRequestId?: string;
   expectedReviewer?: Pick<PaneConfig, 'role' | 'adapterId'>;
+  /** null means this reviewer had no verdict when editing began. */
+  expectedVerdictRevision?: string | null;
   /** Prevent a pending return to Dev from targeting a previous task owner. */
   expectedAssigneeId?: string | null;
   expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;

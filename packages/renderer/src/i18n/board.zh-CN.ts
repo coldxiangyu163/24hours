@@ -407,6 +407,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.reviewNotify.send': '记录并通知',
   'board.delivery.stoppedBeforeSend': '终端已停止，消息未送达。请先核对任务并启动终端。',
   'board.delivery.promptBlocked': '消息未发送。请先处理终端中的确认提示或阻塞。',
+  'board.reviewRevision.changed': '这位成员的评审结论已更新。请对照最新记录核对草稿。',
+  'board.reviewRevision.checked': '已核对最新结论，继续编辑',
   'board.reviewReceipt.checking': '正在核对上次评审…',
   'board.reviewReceipt.unknown': '上次评审可能已经保存。再次提交前，请先核对回执。',
   'board.reviewReceipt.missing': '未找到上次评审记录。请核对文字，重新选择结论后再提交。',

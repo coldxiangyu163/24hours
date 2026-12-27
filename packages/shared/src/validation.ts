@@ -1580,6 +1580,10 @@ export function validateRecordReviewRequest(
     errors.push('clientRequestId must be 1-128 letters, digits, underscores or hyphens.');
   }
   validateExpectedRecipient(input.expectedReviewer, errors, 'expectedReviewer');
+  if (input.expectedVerdictRevision !== undefined && input.expectedVerdictRevision !== null &&
+      !isClientRequestId(input.expectedVerdictRevision)) {
+    errors.push('expectedVerdictRevision must be a revision ID or null.');
+  }
   if (input.expectedAssigneeId !== undefined && input.expectedAssigneeId !== null && !isNonEmptyString(input.expectedAssigneeId)) {
     errors.push('expectedAssigneeId must be a non-empty string or null.');
   }

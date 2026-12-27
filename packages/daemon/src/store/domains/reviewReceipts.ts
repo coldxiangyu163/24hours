@@ -15,6 +15,7 @@ function requestHash(req: RecordReviewRequest) {
     req.expectedRecipient?.role, req.expectedRecipient?.adapterId,
     ...(req.expectedAssigneeId !== undefined ? [req.expectedAssigneeId] : []),
     ...(req.waitForIdle || req.queueIfStopped ? [Boolean(req.waitForIdle), Boolean(req.queueIfStopped)] : []),
+    ...(req.expectedVerdictRevision !== undefined ? [{ expectedVerdictRevision: req.expectedVerdictRevision }] : []),
   ])).digest('hex');
 }
 

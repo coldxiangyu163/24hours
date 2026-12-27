@@ -438,12 +438,14 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       if (targetSeq !== syncState.workspaceTargetSeq) return false;
       if (err instanceof ApiClientError && err.code === 'REVIEW_RECEIPT_NOT_FOUND') return 'missing';
       if (err instanceof ApiClientError && err.code === 'REVIEW_RESULT_UNKNOWN') return 'unconfirmed';
-      get().pushToast({
-        title: translate(get().locale, 'toast.review.recordFailed'),
-        description: err instanceof ApiClientError && err.code === 'REVIEW_HEAD_CHANGED'
-          ? translate(get().locale, 'board.drawer.verdict.changed')
-          : err instanceof ApiClientError && err.code === 'PANE_TARGET_CHANGED'
-            ? translate(get().locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
+      const code = err instanceof ApiClientError ? err.code : undefined;
+      if (code === 'REVIEW_UPDATED' || code === 'PANE_TARGET_CHANGED') void get().refreshActiveWorkspace();
+      const { locale, pushToast } = get();
+      pushToast({
+        title: translate(locale, 'toast.review.recordFailed'),
+        description: code === 'REVIEW_HEAD_CHANGED' ? translate(locale, 'board.drawer.verdict.changed')
+          : code === 'REVIEW_UPDATED' ? translate(locale, 'board.reviewRevision.changed')
+          : code === 'PANE_TARGET_CHANGED' ? translate(locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
         tone: 'error',
       });
       return false;

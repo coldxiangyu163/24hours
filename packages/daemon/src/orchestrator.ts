@@ -12,6 +12,8 @@ import {
   getTaskExternalPr,
   getTaskReviewDecision,
   getTaskUserFeedback,
+  latestReviewerVerdict,
+  verdictRevision,
   feedbackIdForRequest,
   resolvePanePromptAdapterSupport,
   evaluateUserFeedbackGate,
@@ -255,6 +257,14 @@ function assertRecipient(
 ): void {
   if (expected && (!pane || pane.role !== expected.role || pane.adapterId !== expected.adapterId)) {
     throw new DaemonHttpError(409, 'PANE_TARGET_CHANGED', 'The recipient changed. Select a recipient again.');
+  }
+}
+
+function assertReviewRevision(task: Task, req: RecordReviewRequest) {
+  if (req.expectedVerdictRevision === undefined) return;
+  const latest = latestReviewerVerdict(task, req.reviewerPaneId);
+  if (verdictRevision(latest) !== req.expectedVerdictRevision) {
+    throw new DaemonHttpError(409, 'REVIEW_UPDATED', 'Check the newer verdict from this reviewer first.');
   }
 }
 
@@ -2304,7 +2314,7 @@ export class Orchestrator {
       .map((vote) => [vote.reviewerPaneId, vote.headSha === headSha ? vote : { ...vote, headSha }]));
     const verdict: ReviewVerdict = {
       round, headSha, reviewerPaneId: reviewer.id, decision: req.decision,
-      summary: req.summary, createdAt: new Date().toISOString(),
+      summary: req.summary, createdAt: new Date().toISOString(), revisionId: randomUUID(),
     };
     votes.set(reviewer.id, verdict);
     const pendingReviewerPaneIds = reviewPanes.filter((pane) => !votes.has(pane.id)).map((pane) => pane.id);
@@ -2331,6 +2341,7 @@ export class Orchestrator {
         },
       },
     }, reviewer.name, (previous, updated) => {
+      assertReviewRevision(previous, req);
       if (req.clientRequestId) this.store.saveReviewReceipt(updated.id, req, {
         verdict, escalated: false, consensusReached: finalize, pendingReviewerPaneIds,
       }, 'recorded');
@@ -2376,6 +2387,7 @@ export class Orchestrator {
     task: Task,
     req: RecordReviewRequest,
   ): Promise<RecordReviewResponse> {
+    assertReviewRevision(task, req);
     const externalPr = getTaskExternalPr(task);
     if (externalPr) return this.applyExternalPrReview(workspace, task, externalPr, req);
     const workspaceId = workspace.id;
@@ -2547,6 +2559,7 @@ export class Orchestrator {
       }
 
       verdict = {
+        revisionId: randomUUID(),
         round: verdictRound,
         decision: escalated && req.decision === 'changes_requested' ? 'escalated' : req.decision,
         ...(escalated && req.decision === 'changes_requested' ? { submittedDecision: req.decision } : {}),
@@ -2641,6 +2654,7 @@ export class Orchestrator {
       }
 
       verdict = {
+        revisionId: randomUUID(),
         round: verdictRound,
         decision: escalated && req.decision === 'changes_requested' ? 'escalated' : req.decision,
         ...(escalated && req.decision === 'changes_requested' ? { submittedDecision: req.decision } : {}),
@@ -2773,6 +2787,9 @@ export class Orchestrator {
       },
       reviewerPane.name,
       (previous, updated) => {
+        assertReviewRevision(previous, req);
+        if (req.clientRequestId && isClosedTask(previous)) throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
+        if (req.expectedReviewer) assertRecipient(this.store.getPaneInWorkspace(workspaceId, req.reviewerPaneId), req.expectedReviewer);
         if (req.clientRequestId) this.store.saveReviewReceipt(updated.id, req, {
           verdict, escalated, consensusReached, pendingReviewerPaneIds,
         }, 'recorded');

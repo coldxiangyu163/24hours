@@ -65,6 +65,7 @@ import { detailDraftKey, useWindowDraft } from '../../store/windowDrafts';
 import { readDetailDraft, type DetailDraft } from './detailDraft';
 import { recipientRef } from './taskDraft';
 import { useReviewReceipt } from './useReviewReceipt';
+import { ReviewConflict, useReviewRevision } from './ReviewRevision';
 import { ReviewNotification, useReviewNotification } from './ReviewNotification';
 import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
@@ -531,10 +532,12 @@ function TaskEditor({
   const headReady = !boundReview || Boolean(checkedHead && !headChanged);
   const reviewClosed = task.archived || task.status === 'done' || Boolean(task.mergedSha);
   const reviewLocked = sendingFromDrawer || reviewClosed || receipt.locked;
-  const reviewReady = !reviewLocked && Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
+  const revision = useReviewRevision(task, reviewer?.id ?? reviewerPaneId, Boolean(reviewSummary.trim() || reviewDecision), saved?.review);
+  const reviewConflict = revision.changed && !reviewLocked && !reviewerMissing;
+  const reviewReady = !reviewLocked && !reviewConflict && Boolean(reviewerPaneId && reviewSummary.trim() && reviewDecision && headReady);
   useEffect(() => {
-    if (reviewerMissing || reviewClosed || headChanged || receipt.status === 'unknown' || receipt.status === 'missing') setReviewDecision(undefined);
-  }, [reviewerMissing, reviewClosed, headChanged, receipt.status]);
+    if (reviewerMissing || reviewClosed || headChanged || reviewConflict || receipt.status === 'unknown' || receipt.status === 'missing') setReviewDecision(undefined);
+  }, [reviewerMissing, reviewClosed, headChanged, reviewConflict, receipt.status]);
 
   // Ask advisor prompt
   const [advisorPromptOpen, setAdvisorPromptOpen] = useState(false);
@@ -669,9 +672,12 @@ function TaskEditor({
       createdAt: task.createdAt,
       note: feedback.note,
       resolutions: feedback.resolutions,
-      review: reviewSummary.trim() ? { summary: reviewSummary, reviewer, headSha: reviewHead, requestId: receipt.requestId } : undefined,
+      review: reviewSummary.trim() ? {
+        summary: reviewSummary, reviewer, headSha: reviewHead, requestId: receipt.requestId,
+        expectedVerdictRevision: revision.expected,
+      } : undefined,
     };
-  }, [task.createdAt, feedback.closed, feedback.dirty, feedback.note, feedback.resolutions, reviewSummary, reviewer, reviewHead, receipt.requestId]);
+  }, [task.createdAt, feedback.closed, feedback.dirty, feedback.note, feedback.resolutions, reviewSummary, reviewer, reviewHead, receipt.requestId, revision.expected]);
   const localDraft = useWindowDraft(scope, detailSnapshot, feedback.busy || sendingFromDrawer);
   const resumeFeedback = () => {
     setAdvisorPromptOpen(false);
@@ -1082,6 +1088,7 @@ function TaskEditor({
     try {
       await receipt.submit({
         reviewerPaneId,
+        expectedVerdictRevision: revision.expected,
         expectedReviewer: { role: selectedReviewer.role, adapterId: selectedReviewer.adapterId },
         decision: reviewDecision,
         summary: reviewSummary.trim(),
@@ -1954,6 +1961,12 @@ function TaskEditor({
                       )}
                     </div>
                   )}
+                  {reviewConflict && (
+                    <ReviewConflict revision={revision} onChecked={() => {
+                      setReviewDecision(undefined);
+                      reviewInput.current?.focus();
+                    }} />
+                  )}
                   {boundReview && (
                     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-relaxed ${headChanged
                       ? 'rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-amber-800 dark:text-amber-300'
@@ -2009,7 +2022,7 @@ function TaskEditor({
                     <select
                       data-testid="review-decision-select"
                       aria-label={t('board.drawer.verdict.decision')}
-                      disabled={reviewLocked || !headReady || reviewerMissing}
+                      disabled={reviewLocked || reviewConflict || !headReady || reviewerMissing}
                       value={reviewDecision ?? ''}
                       onChange={(e) => {
                         invalidatePull();
@@ -2028,7 +2041,7 @@ function TaskEditor({
                   {reviewerMissing && <p role="status" className="text-xs text-amber-800 dark:text-amber-300">
                     {t('board.detailDraft.reselect')}
                   </p>}
-                  {saved?.review && !receipt.status && reviewSummary.trim() && !reviewDecision && !headChanged && !reviewerMissing && (
+                  {saved?.review && !receipt.status && !reviewConflict && reviewSummary.trim() && !reviewDecision && !headChanged && !reviewerMissing && (
                     <p className="text-xs text-[var(--text-secondary)]">{t('board.detailDraft.verdict')}</p>
                   )}
                   {panes.length === 0 && (
@@ -2063,7 +2076,7 @@ function TaskEditor({
                     <button
                       type="button"
                       data-testid="pull-review-from-pane"
-                      disabled={reviewLocked || !reviewerPaneId || pullingFromPane || !headReady}
+                      disabled={reviewLocked || reviewConflict || !reviewerPaneId || pullingFromPane || !headReady}
                       onClick={() => void handlePullReviewFromPane()}
                       title={t('board.drawer.verdict.pullTitle')}
                       className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[0.6875rem] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"

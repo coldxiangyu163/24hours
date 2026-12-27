@@ -296,6 +296,8 @@ export interface VerifyRunResult {
 }
 
 export interface ReviewVerdict {
+  /** Unique across edits, including two votes in the same millisecond. */
+  revisionId?: string;
   round: number;
   decision: 'approved' | 'changes_requested' | 'escalated';
   /** Retain the submitted decision when the round limit escalates it. */

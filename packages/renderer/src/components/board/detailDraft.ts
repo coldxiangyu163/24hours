@@ -2,6 +2,7 @@ import {
   feedbackIdForRequest,
   getTaskUserFeedback,
   isExternalPrTask,
+  isClientRequestId,
   isSubmissionId,
   isPaneRole,
   isRecord,
@@ -24,6 +25,7 @@ export interface ResolutionDraft {
 export interface ReviewDraft {
   summary: string;
   reviewer: Recipient | null;
+  expectedVerdictRevision?: string | null;
   requestId?: string;
   headSha?: string;
 }
@@ -85,6 +87,7 @@ export function readDetailDraft(key: string | null, task: Task): DetailDraft | n
     if (reviewer !== undefined) {
       result.review = {
         summary: review.summary, headSha: normalizeFullGitSha(review.headSha), reviewer,
+        expectedVerdictRevision: isClientRequestId(review.expectedVerdictRevision) ? review.expectedVerdictRevision : null,
         requestId: isSubmissionId(review.requestId) ? review.requestId : undefined,
       };
     }

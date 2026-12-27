@@ -1537,6 +1537,46 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(readWindowDraft(key)).toBeNull();
   });
 
+  it.each([false, true])('requires a fresh decision when this reviewer has a newer vote (reopened = %s)', async reopen => {
+    const team = makeWorkspace('concurrent-review', ['dev', 'review']);
+    const task = makeTask(team.id, { title: 'Same review seat', status: 'review' });
+    const record = vi.fn<typeof initialState.recordReview>().mockResolvedValue(true);
+    vi.spyOn(apiClient, 'getTaskDetail').mockImplementation(async () => ({
+      task: useAppStore.getState().tasks[0]!, events: [], handoffs: [],
+    }));
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [task], selectedTaskId: task.id, recordReview: record });
+    });
+    await click(byId('task-record-review-toggle'));
+    await fill(byId('review-summary-input'), 'My notes');
+    await fill(byId('review-decision-select'), 'approved');
+    if (reopen) {
+      await click(byId('close-task-drawer'));
+      await click(byId('confirm-dialog-alternative'));
+    }
+    const vote = {
+      reviewerPaneId: team.panes[1]!.id, decision: 'changes_requested' as const, summary: 'Newer notes',
+      round: 1, createdAt: '2026-12-27T00:00:00.000Z',
+    };
+    await act(() => { useAppStore.setState({ tasks: [{ ...task, reviewVerdicts: [vote], reviewRound: 1 }] }); });
+    if (reopen) {
+      await click(byId('task-draft-' + task.id));
+      await click(byId('detail-resume-review'));
+    }
+    expect(byId('review-conflict').textContent).toContain('Newer notes');
+    expect(byId<HTMLTextAreaElement>('review-summary-input').value).toBe('My notes');
+    expect(byId<HTMLButtonElement>('submit-review-verdict').disabled).toBe(true);
+    await click(byId('review-conflict-checked'));
+    expect(byId<HTMLSelectElement>('review-decision-select').value).toBe('');
+    expect(record).not.toHaveBeenCalled();
+    await fill(byId('review-decision-select'), 'approved');
+    await click(byId('submit-review-verdict'));
+    expect(record).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({
+      summary: 'My notes', expectedVerdictRevision: vote.createdAt,
+    }));
+  });
+
   it('checks an unknown review on reopen without restoring the approval or sending another verdict', async () => {
     const team = makeWorkspace('unconfirmed', ['dev', 'review']);
     const task = makeTask(team.id, { title: 'Save once', status: 'review' });

@@ -1,4 +1,20 @@
-import type { Task, TaskReviewDecision } from './types/domain.js';
+import type { ReviewVerdict, Task, TaskReviewDecision } from './types/domain.js';
+
+/** A vote in a different review seat must not invalidate this reviewer's draft. */
+export function latestReviewerVerdict(task: Pick<Task, 'reviewVerdicts' | 'lastReviewVerdict'>, paneId: string) {
+  let latest = task.lastReviewVerdict?.reviewerPaneId === paneId ? task.lastReviewVerdict : undefined;
+  for (const vote of task.reviewVerdicts ?? []) {
+    if (vote.reviewerPaneId !== paneId) continue;
+    if (!latest || vote.createdAt > latest.createdAt ||
+        (vote.createdAt === latest.createdAt && vote.round >= latest.round)) latest = vote;
+  }
+  return latest;
+}
+
+export function verdictRevision(vote?: ReviewVerdict): string | null {
+  // Verdicts written by older daemons only carry their original timestamp.
+  return vote?.revisionId ?? vote?.createdAt ?? null;
+}
 
 export const PROTECTED_TASK_METADATA_KEYS = [
   'reviewDecision',

@@ -413,6 +413,8 @@ export const BOARD_EN = {
   'board.reviewNotify.send': 'Save and notify',
   'board.delivery.stoppedBeforeSend': 'The terminal stopped before delivery. Check the task and start the terminal before retrying.',
   'board.delivery.promptBlocked': 'No message was sent. Resolve the prompt or blocker in the terminal first.',
+  'board.reviewRevision.changed': 'This reviewer’s verdict changed while you were editing. Compare the latest review with your draft.',
+  'board.reviewRevision.checked': 'I’ve checked the verdict. Keep editing',
   'board.reviewReceipt.checking': 'Checking the previous review…',
   'board.reviewReceipt.unknown': 'The previous review may have been saved. Check its receipt before submitting again.',
   'board.reviewReceipt.missing': 'No previous submission was found. Check the text and choose a decision to submit again.',

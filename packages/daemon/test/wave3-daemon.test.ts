@@ -985,6 +985,36 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     },
   );
 
+  it('protects an individual reviewer from stale submissions while allowing independent concurrent votes', async () => {
+    const { daemon, ws, task, reviewA, reviewB } = await createReviewFixture({
+      repoPath: initTempGitRepo(), reviewMode: 'dual_consensus',
+    });
+    const req: RecordReviewRequest = {
+      reviewerPaneId: reviewA.id, decision: 'approved', summary: 'A checked focus',
+      clientRequestId: 'first', expectedVerdictRevision: null,
+    };
+    const record = (patch: Partial<RecordReviewRequest> = {}) =>
+      daemon.orchestrator.recordReview(ws.id, task.id, { ...req, ...patch });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const [first, second] = await Promise.all([
+      record(), record({ reviewerPaneId: reviewB.id, clientRequestId: 'independent', summary: 'B checked touch' }),
+    ]);
+    expect(second.task).toMatchObject({ status: 'ready', reviewRound: 1 });
+    expect(second.task.reviewVerdicts).toHaveLength(2);
+    const change = { decision: 'changes_requested' as const, summary: 'Check focus again', clientRequestId: 'third' };
+    await expect(record(change)).rejects.toMatchObject({ code: 'REVIEW_UPDATED' });
+    expect(daemon.store.getReviewReceipt(task, 'third')).toBeUndefined();
+    expect(daemon.store.getTask(task.id)!).toMatchObject({ status: 'ready', reviewRound: 1 });
+    expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'review_recorded')).toHaveLength(2);
+    expect(await record()).toMatchObject({ recovered: true, verdict: first.verdict });
+    const fresh = await record({ ...change, expectedVerdictRevision: first.verdict.revisionId });
+    expect(fresh.verdict.reviewerPaneId).toBe(reviewA.id);
+    expect(fresh.verdict.createdAt).toBe(first.verdict.createdAt);
+    expect(fresh.verdict.revisionId).not.toBe(first.verdict.revisionId);
+    await expect(record({ ...change, clientRequestId: 'stale', expectedVerdictRevision: first.verdict.revisionId }))
+      .rejects.toMatchObject({ code: 'REVIEW_UPDATED' });
+  });
+
   it('keeps a committed verdict when the notification fails and rolls back its receipt when the verdict fails', async () => {
     const { daemon, ws, task, reviewA, dev } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode: 'single' });
     const req: RecordReviewRequest = { clientRequestId: 'notify_once', reviewerPaneId: reviewA.id,
