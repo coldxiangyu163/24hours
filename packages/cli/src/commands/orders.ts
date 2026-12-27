@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
+  auditPageQuery, matchesAuditPage, validAuditCursor,
   API_ROUTES, fullOrderSha, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
 } from '@24hours/shared';
-import { CliUsageError, getStringListOption, getStringOption } from '../args.js';
+import { CliUsageError, getBoolOption, getStringListOption, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
 
 function summary(order: OrderReceipt) {
@@ -113,12 +114,17 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
 
 export async function handleDeliveryCommand({ rest, options, globals, client, env, cwd, printOutput }: CliCommandContext) {
   const value = getStringOption(options, 'since') ?? '24';
-  if (rest.length || Object.keys(options).some(k => k !== 'since') || !['24', '168'].includes(value)) {
-    throw new CliUsageError('Use 24h delivery [--since 24|168] [--json].');
+  const issuesOnly = getBoolOption(options, 'issues');
+  const cursor = getStringOption(options, 'cursor');
+  if (rest.length || Object.keys(options).some(k => !['since', 'issues', 'cursor'].includes(k)) ||
+      !['24', '168'].includes(value) || cursor !== undefined &&
+      (!validAuditCursor(cursor) || !cursor.startsWith(`v1.${value}.${issuesOnly ? 'issues' : 'all'}.`))) {
+    throw new CliUsageError('Use 24h delivery [--since 24|168] [--issues] [--cursor <nextCursor>] [--json].');
   }
   const ws = await client.resolveWorkspaceId(globals, env, cwd);
-  const audit = await client.request<DeliveryAudit>('GET', API_ROUTES.deliveryAudit(ws) + '?hours=' + value);
-  if (audit?.schema !== '24hours.delivery-audit.v1' || audit.workspaceId !== ws || audit.sinceHours !== Number(value)) {
+  const page = { issuesOnly, cursor };
+  const audit = await client.request<DeliveryAudit>('GET', API_ROUTES.deliveryAudit(ws) + auditPageQuery(Number(value), page));
+  if (!matchesAuditPage(audit, ws, Number(value), page)) {
     throw new Error('The daemon did not return the requested audit.');
   }
   const c = audit.counts;
@@ -132,6 +138,14 @@ export async function handleDeliveryCommand({ rest, options, globals, client, en
     'Candidate evidence: ' + audit.matched + ' matched · ' + audit.mismatched + ' mismatched · ' + audit.unknownProof + ' unknown',
     'Repeated assignment writes: ' + audit.repeatedWrites + ' · uncertain writes: ' + audit.uncertainWrites +
       ' · unchanged submissions held: ' + c.no_progress,
+    ...(issuesOnly || cursor ? audit.entries.map(entry => {
+      const flags = [entry.repeatedWrite && 'repeated', entry.uncertainWrite && 'unconfirmed',
+        entry.event === 'merged' && (entry.proof?.result ?? 'unknown')].filter(Boolean);
+      return [entry.recordedAt, entry.externalId, entry.event, ...flags, entry.attemptId, entry.headSha, entry.handoffId].filter(Boolean).join(' · ');
+    }) : []),
+    ...(issuesOnly && !audit.entries.length ? ['No flagged events on this page.'] : []),
+    ...(audit.nextCursor ? ['More events: 24h delivery --since ' + value + (issuesOnly ? ' --issues' : '') +
+      ' --cursor ' + audit.nextCursor + (validOrderId(ws) ? ' -w ' + ws : '') + ' --json'] : []),
     'These counts do not establish continuous uptime or unattended operation.',
   ].join('\n'));
   return 0;

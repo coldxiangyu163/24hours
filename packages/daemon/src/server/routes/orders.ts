@@ -35,8 +35,16 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     const hours = request.url.searchParams.get('hours') ?? '24';
     if (hours !== '24' && hours !== '168') throw new DaemonHttpError(400, 'INVALID_WINDOW', 'Choose 24 or 168 hours.');
     const window = hours === '24' ? 24 : 168;
-    sendJson(res, 200, parts[4] === 'audit' ? ctx.store.deliveryAudit(workspace.id, window) :
-      await deliveryOverview(ctx, workspace, window), noStoreHeaders);
+    if (parts[4] === 'audit') {
+      const params = request.url.searchParams;
+      if ((params.has('issues') && params.get('issues') !== 'true') ||
+          [...params.keys()].some(k => !['hours', 'cursor', 'issues'].includes(k) || params.getAll(k).length > 1)) {
+        throw new DaemonHttpError(400, 'INVALID_AUDIT_QUERY', 'Check the reporting window, filter and cursor.');
+      }
+      sendJson(res, 200, ctx.store.deliveryAudit(workspace.id, window, undefined, {
+        issuesOnly: params.has('issues'), cursor: params.get('cursor') ?? undefined,
+      }), noStoreHeaders);
+    } else sendJson(res, 200, await deliveryOverview(ctx, workspace, window), noStoreHeaders);
     return true;
   }
   if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources' && parts[3] !== 'memory') return false;

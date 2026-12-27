@@ -138,8 +138,11 @@ Use **Delivery → Project memory** for decisions, failure notes and approved ru
 24h memory -w "$WORKSPACE_ID" --json
 24h memory archived -w "$WORKSPACE_ID" --json
 24h delivery --since 168 -w "$WORKSPACE_ID" --json
+24h delivery --since 168 --issues -w "$WORKSPACE_ID" --json
 ```
 
-The read-only audit accepts 24 or 168 hours. It distinguishes assignment writes, acknowledgements, submissions, coordinator requests, owner decisions and local merges. Compare proof against the candidate SHA, including when a squash or merge produces a new SHA. The latest 80 facts are listed and totals cover the reporting window. A transport start is recorded before writing to the PTY. Neither a transport count nor a successful exit establishes how many model invocations occurred.
+The read-only audit accepts 24 or 168 hours. It distinguishes assignment writes, acknowledgements, submissions, coordinator requests, owner decisions and local merges. Compare proof against the candidate SHA, including when a squash or merge produces a new SHA. Each page lists up to 80 facts. Totals cover the entire reporting window. A transport start is recorded before writing to the PTY. Neither a transport count nor a successful exit establishes how many model invocations occurred.
+
+Select **Flagged events only** in the audit or use `--issues` for repeated or unconfirmed assignment writes, unchanged submissions and missing or mismatched merge proof. Each event counts once even if it carries two warnings. For older records, repeat the command with `--cursor "$NEXT_CURSOR"` using the response's `nextCursor` and the same workspace, hours and filter. Follow pages until that field is absent. Do not add the totals from separate pages. The cursor holds the event window steady. A handoff can still settle. Open the original order and check its current attempt before acting.
 
 A partial window is explicitly flagged. Even a complete calendar window does not prove that the daemon ran continuously. Before assessing an unattended trial, independently record service availability and any human coordination outside 24hours. Keep these observations local to the explicitly authorized project.

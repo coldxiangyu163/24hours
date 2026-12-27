@@ -5015,7 +5015,7 @@ it('reads seven-day evidence without treating a partial window as unattended ope
       return Response.json({
         schema: '24hours.delivery-audit.v1', workspaceId: 'studio', sinceHours: Number(target.searchParams.get('hours')),
         counts: { intake: 1, received: 1, submission: 1, repair: 0, review_replacement: 0, no_progress: 0, assignment_write: 1, merged: 1 },
-        partialWindow: true, repeatedWrites: 0, uncertainWrites: 0, matched: 1, mismatched: 0, unknownProof: 0, humanMerges: 1, advisorMerges: 0,
+        entries: [], partialWindow: true, repeatedWrites: 0, uncertainWrites: 0, matched: 1, mismatched: 0, unknownProof: 0, humanMerges: 1, advisorMerges: 0,
       });
     },
   });
@@ -5028,7 +5028,39 @@ it('reads seven-day evidence without treating a partial window as unattended ope
   expect(JSON.parse(output[1]!).humanMerges).toBe(1);
   expect(await run('--since', '10')).toBe(2);
   expect(await run('--send')).toBe(2);
+  expect(await run('--cursor', 'invalid')).toBe(2);
+  expect(await run('--issues', '--cursor', 'v1.24.all.1700000000000.90.10')).toBe(2);
   expect(paths).toEqual(['GET /api/workspaces/studio/delivery/audit?hours=168', 'GET /api/workspaces/studio/delivery/audit?hours=24']);
+});
+
+it('uses scoped read-only audit pages and rejects a daemon ignoring the issues filter', async () => {
+  const paths: string[] = [], output: string[] = [];
+  const cursor = 'v1.168.issues.1700000000000.110.30';
+  let legacy = false;
+  const run = (...args: string[]) => runCli(['delivery', '--since', '168', '--issues', ...args], {
+    env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'studio' },
+    stdout: line => output.push(line), stderr: line => output.push(line),
+    fetchImpl: async (url, init) => {
+      const target = new URL(String(url));
+      paths.push(init?.method + ' ' + target.pathname + target.search);
+      return Response.json({
+        schema: '24hours.delivery-audit.v1', workspaceId: 'studio', sinceHours: 168,
+        issuesOnly: !legacy, counts: {}, issueCount: 81,
+        ...(target.searchParams.has('cursor') ? { cursor } : { nextCursor: cursor }),
+        entries: [{ workspaceId: 'studio', externalId: 'studio.title', taskId: 'task-1',
+          event: 'assignment_write', repeatedWrite: true, uncertainWrite: true }],
+      });
+    },
+  });
+  expect(await run()).toBe(0);
+  expect(output[0]).toContain('studio.title · assignment_write · repeated · unconfirmed');
+  expect(output[0]).toContain('--issues --cursor ' + cursor);
+  expect(await run('--cursor', cursor, '--json')).toBe(0);
+  expect(JSON.parse(output[1]!).cursor).toBe(cursor);
+  legacy = true;
+  expect(await run('--json')).not.toBe(0);
+  const base = 'GET /api/workspaces/studio/delivery/audit?hours=168&issues=true';
+  expect(paths).toEqual([base, base + '&cursor=' + cursor, base]);
 });
 
 it('keeps the order reference visible to a compact reader without leaking other task metadata', () => {

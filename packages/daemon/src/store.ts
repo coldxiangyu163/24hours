@@ -1016,7 +1016,9 @@ export class DaemonStore {
   }
 
   recordDeliveryFact(order: orders.OrderRecord, fact: facts.Fact) { facts.recordFact(this.ctx, order, fact); }
-  deliveryAudit(workspaceId: string, hours: 24 | 168, now?: number) { return facts.deliveryAudit(this.ctx, workspaceId, hours, now); }
+  deliveryAudit(workspaceId: string, hours: 24 | 168, now?: number, page?: import('@24hours/shared').DeliveryAuditPage) {
+    return facts.deliveryAudit(this.ctx, workspaceId, hours, now, page);
+  }
 
   getReviewReceipt(task: Task, requestId: string, req?: RecordReviewRequest) {
     return reviewReceipts.getReviewReceipt(this.ctx, task, requestId, req);

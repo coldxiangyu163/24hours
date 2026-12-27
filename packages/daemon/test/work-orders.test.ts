@@ -833,6 +833,44 @@ it('distinguishes an unconfirmed write, a repeated start across a window boundar
   expect(longer.counts.repair).toBe(90);
   expect(longer.entries).toHaveLength(80);
   expect(longer.truncated).toBe(true);
+  expect(longer.issueCount).toBe(2); // the same write is both repeated and unconfirmed
+  const base = API_ROUTES.deliveryAudit(f.ws.id) + '?hours=24';
+  const filtered = (await f.call<DeliveryAudit>(base + '&issues=true')).data;
+  expect(filtered).toMatchObject({ issuesOnly: true, truncated: false, issueCount: 2, counts: longer.counts,
+    entries: [{ event: 'merged' }, { event: 'assignment_write', repeatedWrite: true, uncertainWrite: true }] });
+  f.store.recordDeliveryFact(order, { event: 'no_progress' });
+  f.daemon.database.db.prepare('UPDATE delivery_facts SET recorded_at = ? WHERE event = ?')
+    .run(new Date(Date.parse(longer.windowStart) + 3600000).toISOString(), 'no_progress');
+  const next = (await f.call<DeliveryAudit>(base + '&cursor=' + longer.nextCursor)).data;
+  expect(next).toMatchObject({ truncated: false, windowEnd: longer.windowEnd, counts: longer.counts });
+  expect(next.entries).toHaveLength(13);
+  expect(next.entries.some(e => e.event === 'no_progress')).toBe(false);
+  for (const path of [base + '&issues=true&cursor=', API_ROUTES.deliveryAudit(f.ws.id) + '?hours=168&cursor=']) {
+    expect((await f.call(path + longer.nextCursor)).status).toBe(400);
+  }
+  const other = f.store.createWorkspace({ name: 'Other', repoPath: f.repo, panes: [] })!;
+  expect((await f.call(API_ROUTES.deliveryAudit(other.id) + '?cursor=' + longer.nextCursor)).status).toBe(400);
+  expect((await f.call(base + '&cursor=wrong')).status).toBe(400);
+  expect((await f.call(base + '&issues=false')).status).toBe(400);
+  expect((await f.call(base + '&hours=24')).status).toBe(400);
+  f.daemon.database.db.prepare("UPDATE delivery_facts SET recorded_at = ? WHERE event = 'no_progress'").run(prior);
+  for (let i = 0; i < 81; i++) f.store.recordDeliveryFact(order, { event: 'no_progress', headSha: i.toString(16).padStart(40, '0') });
+  const firstPage = (await f.call<DeliveryAudit>(base + '&issues=true')).data;
+  expect(firstPage).toMatchObject({ issueCount: 83, truncated: true, issuesOnly: true });
+  expect(firstPage.entries).toHaveLength(80);
+  const last = (await f.call<DeliveryAudit>(base + '&issues=true&cursor=' + firstPage.nextCursor)).data;
+  expect(last.nextCursor).toBeUndefined();
+  expect(last).toMatchObject({ issueCount: 83, truncated: false, windowEnd: firstPage.windowEnd });
+  expect(last.entries).toHaveLength(3);
+  expect(new Set([...firstPage.entries, ...last.entries].filter(e => e.event === 'no_progress').map(e => e.headSha)).size).toBe(81);
+  f.deliver(id);
+  const settled = (await f.call<DeliveryAudit>(base + '&issues=true&cursor=' + firstPage.nextCursor)).data;
+  expect(settled.windowEnd).toBe(firstPage.windowEnd);
+  expect(settled.uncertainWrites).toBe(0);
+  expect(settled.repeatedWrites).toBe(1);
+  f.daemon.orchestrator.deleteTask(f.store.getTask(item.taskId)!);
+  const deleted = (await f.call<DeliveryAudit>(base + '&issues=true')).data;
+  expect(deleted.entries.every(e => e.taskRemoved)).toBe(true);
 });
 
 it('requires the inspected HEAD when superseding incomplete approvals and rejects every late vote', async () => {

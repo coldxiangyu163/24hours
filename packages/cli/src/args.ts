@@ -80,6 +80,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--body',
   '--limit',
   '--since',
+  '--cursor',
 ]);
 
 const UPDATE_VALUE_FLAGS: Readonly<Record<string, true>> = {
@@ -109,6 +110,7 @@ const COMMAND_BOOLEAN_FLAGS = new Set([
   '--raw',
   '--all',
   '--archived',
+  '--issues',
   '--unarchive',
   '--cleanup',
   '--allow-unverified',

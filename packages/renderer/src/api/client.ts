@@ -3,7 +3,7 @@ import {
   type OrderReceipt,
   type DeliveryOverview,
   type DeliveryRecords,
-  type DeliveryAudit,
+  auditPageQuery, type DeliveryAudit, type DeliveryAuditPage,
   type IntakeResult,
   type PlanReceipt,
   type ProjectNote,
@@ -743,8 +743,8 @@ export class DaemonApiClient {
     ) });
   }
 
-  getDeliveryAudit(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryAudit> {
-    return this.request(API_ROUTES.deliveryAudit(workspaceId) + '?hours=' + hours, { cache: 'no-store', signal });
+  getDeliveryAudit(workspaceId: string, hours: 24 | 168, signal?: AbortSignal, page: DeliveryAuditPage = {}): Promise<DeliveryAudit> {
+    return this.request(API_ROUTES.deliveryAudit(workspaceId) + auditPageQuery(hours, page), { cache: 'no-store', signal });
   }
 
   getDeliveryRecords(workspaceId: string, kind: DeliveryRecords['kind'], query: string, before?: string,

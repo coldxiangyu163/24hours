@@ -335,7 +335,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                   <Rows limit={3}>{queued.map(showOrder)}</Rows>
                 </div>}
               </section>
-              <AuditPanel workspaceId={workspace.id} hours={hours} observedAt={data.observedAt} />
+              <AuditPanel workspaceId={workspace.id} hours={hours} observedAt={data.observedAt} openTask={openTask} />
               {data.memory && <MemoryPanel memory={data.memory} failures={data.recentFailures} refresh={refresh} openTask={openTask} />}
             </div>
             <div className="min-w-0 space-y-4">

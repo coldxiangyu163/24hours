@@ -1,49 +1,57 @@
 import { useEffect, useState } from 'react';
 import { ChevronRight, History } from 'lucide-react';
-import type { DeliveryAudit, DeliveryFact } from '@24hours/shared';
+import { auditIssue, matchesAuditPage, type DeliveryAudit, type DeliveryFact } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { CopyButton } from '../common/CopyButton';
-import { amber, heading, outline, panel, small } from './styles';
+import { amber, heading, outline, panel, small, soft } from './styles';
 
-type Props = { workspaceId: string; hours: 24 | 168; observedAt: string };
+type Props = { workspaceId: string; hours: 24 | 168; observedAt: string; openTask: (taskId: string) => void };
 const phases: DeliveryFact[] = ['intake', 'assignment_write', 'received', 'submission', 'merged'];
 
-export function AuditPanel({ workspaceId, hours, observedAt }: Props) {
+export function AuditPanel({ workspaceId, hours, observedAt, openTask }: Props) {
   const { t, locale } = useI18n();
   const [open, setOpen] = useState(false);
   const [audit, setAudit] = useState<DeliveryAudit>();
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [pages, setPages] = useState<string[]>([]);
+  const cursor = pages.at(-1);
   const [reload, setReload] = useState(0);
   const [error, setError] = useState(false);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     setError(false);
-    void apiClient.getDeliveryAudit(workspaceId, hours, controller.signal).then(result => {
+    const page = { issuesOnly, cursor };
+    void apiClient.getDeliveryAudit(workspaceId, hours, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
-      if (result.workspaceId !== workspaceId || result.schema !== '24hours.delivery-audit.v1' || result.sinceHours !== hours ||
-          !result.counts || !Array.isArray(result.entries)) throw new Error('AUDIT_MISMATCH');
+      if (!matchesAuditPage(result, workspaceId, hours, page)) throw new Error('AUDIT_MISMATCH');
       setAudit(result);
     }).catch(() => {
       if (!controller.signal.aborted) { setAudit(undefined); setError(true); }
     });
     return () => controller.abort();
-  }, [open, reload, workspaceId, hours, observedAt]);
+  }, [open, reload, workspaceId, hours, observedAt, issuesOnly, cursor]);
   const counter = (key: TranslationKey, count: number, flag = false) => <div className="flex min-w-0 items-baseline justify-between gap-2" key={key}>
     <dt>{t(key)}</dt>
     <dd className={'font-medium tabular-nums ' + (flag && count ? amber : 'text-[var(--text-primary)]')}>{count}</dd>
   </div>;
   const current = audit?.workspaceId === workspaceId && audit.sinceHours === hours ? audit : undefined;
+  const displayed = current && (current.issuesOnly ?? false) === issuesOnly && current.cursor === cursor;
   return <section className={panel} data-testid="delivery-audit">
     <button type="button" aria-expanded={open} className={heading + ' focus-ring-inset w-full !pb-3.5 text-left hover:bg-[var(--bg-hover)]'}
-      onClick={() => { setOpen(!open); setAudit(undefined); }} data-testid="audit-toggle">
+      onClick={() => { setOpen(!open); setAudit(undefined); setIssuesOnly(false); setPages([]); }} data-testid="audit-toggle">
       <History className="size-4 shrink-0 text-[var(--text-muted)]" aria-hidden />{t('order.audit.title')}
       <span className={small}>{t(hours === 24 ? 'order.home.day' : 'order.home.week')}</span>
       <ChevronRight className={'ml-auto size-4 shrink-0 text-[var(--text-muted)] ' + (open ? 'rotate-90' : '')} aria-hidden />
     </button>
     {open && <div className="@container space-y-3.5 px-4 pb-4 text-xs leading-relaxed text-[var(--text-secondary)]">
       {error ? <div role="alert" className="flex flex-wrap gap-2">
-        {t('order.home.error')}<button className={outline} onClick={() => setReload(n => n + 1)}>{t('order.home.retry')}</button>
+        {t('order.home.error')}
+        {(cursor || issuesOnly) && <button className={soft} onClick={() => { setIssuesOnly(false); setPages([]); }}>
+          {t('order.audit.latest')}
+        </button>}
+        <button className={outline} onClick={() => setReload(n => n + 1)}>{t('order.home.retry')}</button>
       </div> : !current ? <p role="status">{t('common.loading')}</p> : <>
         <div className={small}>
           {current.partialWindow && <p className={amber} data-testid="audit-partial">
@@ -95,24 +103,54 @@ export function AuditPanel({ workspaceId, hours, observedAt }: Props) {
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="font-medium text-[var(--text-primary)]">{t('order.audit.history')}</h4>
-          <CopyButton text={JSON.stringify(current, null, 2)} label={t('order.audit.copy')} size="xs" />
+          <CopyButton disabled={!displayed} text={JSON.stringify(current, null, 2)} label={t('order.audit.copy')} size="xs" />
         </div>
-        {current.truncated && <p className={small}>{t('order.audit.limit')}</p>}
-        {current.entries.length ? <ol className="max-h-64 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-md" tabIndex={0}
-          aria-label={t('order.audit.history')}>
-          {current.entries.map((entry, i) => <li key={entry.recordedAt + i} className="space-y-0.5 py-2">
-            <div className="flex flex-wrap items-baseline gap-x-2">
-              <span>{t(`order.audit.${entry.event}`)}</span>
-              <code className={small}>{entry.externalId}</code>
-              <time dateTime={entry.recordedAt} className={'ml-auto tabular-nums ' + small}>{new Date(entry.recordedAt).toLocaleString(locale)}</time>
-            </div>
-            {entry.repeatedWrite && <p className={amber}>{t('order.audit.duplicate')}</p>}
-            {entry.uncertainWrite && <p className={amber}>{t('order.audit.uncertain')}</p>}
-            {entry.proof && <p className={small}>{t('order.audit.eventProof', {
-              candidate: entry.proof.candidateSha.slice(0, 8), merged: entry.proof.mergedSha.slice(0, 8),
-            })}</p>}
-          </li>)}
-        </ol> : <p className={small}>{t('order.audit.empty')}</p>}
+        {Number.isSafeInteger(current.issueCount) && <div className="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-testid="audit-issues" aria-pressed={issuesOnly}
+            className={outline + ' aria-pressed:border-[var(--accent-fg)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent-fg)]'}
+            onClick={() => { setIssuesOnly(!issuesOnly); setPages([]); }}>
+            {t('order.audit.issues', { n: current.issueCount })}
+          </button>
+          {(cursor || current.nextCursor) && <div className="ml-auto flex flex-wrap items-center gap-1">
+            <button type="button" className={outline} data-testid="audit-prev" disabled={!cursor || !displayed}
+              onClick={() => setPages(pages.slice(0, -1))}>{t('order.records.newer')}</button>
+            <button type="button" className={outline} data-testid="audit-next" disabled={!current.nextCursor || !displayed}
+              onClick={() => current.nextCursor && setPages([...pages, current.nextCursor])}>{t('order.records.older')}</button>
+          </div>}
+        </div>}
+        {cursor && <div className={small + ' flex flex-wrap items-baseline gap-x-2'}>
+          <span>{t('order.audit.asOf', { time: new Date(current.windowEnd).toLocaleString(locale) })}</span>
+          <button type="button" className={soft} onClick={() => setPages([])}>{t('order.audit.latest')}</button>
+        </div>}
+        {current.truncated && !current.nextCursor && <p className={small}>{t('order.audit.limit')}</p>}
+        {!displayed ? <p className={small} role="status">{t('common.loading')}</p> : <>
+          <p className={small} role="status">{t('order.records.page', { page: pages.length + 1, n: current.entries.length })}</p>
+          {current.entries.length ? <ol key={cursor ?? 'new'} className="max-h-64 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-md" tabIndex={0}
+            data-testid="audit-events" aria-label={t('order.audit.history')}>
+            {current.entries.map((entry, i) => <li key={entry.recordedAt + entry.attemptId + i} className="space-y-0.5 py-2">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span>{t(`order.audit.${entry.event}`)}</span>
+                {entry.taskRemoved ? <span className={small}>{entry.externalId} · {t('order.status.retired')}</span> :
+                  <button type="button" className="focus-ring min-h-6 min-w-0 rounded text-left text-[var(--accent-fg)] hover:underline"
+                    onClick={() => openTask(entry.taskId)}><code>{entry.externalId}</code></button>}
+                <time dateTime={entry.recordedAt} className={'ml-auto tabular-nums ' + small}>{new Date(entry.recordedAt).toLocaleString(locale)}</time>
+              </div>
+              {entry.repeatedWrite && <p className={amber}>{t('order.audit.duplicate')}</p>}
+              {entry.uncertainWrite && <p className={amber}>{t('order.audit.uncertain')}</p>}
+              {(auditIssue(entry) || entry.headSha) && <div className={small + ' flex flex-wrap items-baseline gap-x-2'}>
+                {auditIssue(entry) && <code>{entry.attemptId}</code>}
+                {entry.handoffId && <code>{entry.handoffId}</code>}
+                {entry.headSha && !entry.proof && <code title={entry.headSha}>{entry.headSha.slice(0, 8)}</code>}
+              </div>}
+              {entry.event === 'merged' && entry.proof?.result !== 'matched' && <p className={amber}>
+                {t(entry.proof?.result === 'mismatched' ? 'order.audit.mismatched' : 'order.audit.unknown')}
+              </p>}
+              {entry.proof && <p className={small}>{t('order.audit.eventProof', {
+                candidate: entry.proof.candidateSha.slice(0, 8), merged: entry.proof.mergedSha.slice(0, 8),
+              })}</p>}
+            </li>)}
+          </ol> : <p className={small}>{t(issuesOnly ? 'order.audit.noIssues' : 'order.audit.empty')}</p>}
+        </>}
       </>}
     </div>}
   </section>;
