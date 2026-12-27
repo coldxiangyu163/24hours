@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
+  feedbackIdForRequest,
   HANDOFF_WITHDRAWN_REASON,
   KANBAN_COLUMNS,
   type Alert,
@@ -519,6 +520,36 @@ describe('workspace snapshot request ordering', () => {
     expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['POST', 'GET']);
     expectRequest('GET', API_ROUTES.taskCreation('A'));
     for (const [, init] of vi.mocked(fetch).mock.calls) expect(new Headers(init?.headers).get('idempotency-key')).toBe('once');
+  });
+
+  it('reads back a lost feedback response by the exact submission or human evidence, without repeating the write', async () => {
+    const task = snapshot('A').tasks[0]!;
+    const client = new DaemonApiClient('http://first.invalid');
+    const payload = { text: 'Keep my selection', kind: 'requirement' as const, clientRequestId: 'one' };
+    const receipt = { id: feedbackIdForRequest('one'), text: payload.text, kind: payload.kind,
+      createdAt: task.createdAt, status: 'open', source: 'human' };
+    const lost = (entry: object) => vi.mocked(fetch).mockRejectedValueOnce(new Error('No reply'))
+      .mockResolvedValueOnce(Response.json({ task: { ...task, metadata: { userFeedback: [entry] } } }));
+    lost(receipt);
+    expect((await client.addUserFeedback('A', task.id, payload)).feedback).toEqual(receipt);
+    lost({ ...receipt, id: 'similar' });
+    await expect(client.addUserFeedback('A', task.id, payload)).rejects.toThrow('No reply');
+    const proof = { headSha: 'c'.repeat(40), conclusion: 'Done', evidence: 'Tested' };
+    const saved = { ...receipt, status: 'resolved',
+      resolution: { ...proof, resolvedAt: task.updatedAt, resolvedBy: { type: 'human' } } };
+    lost(saved);
+    expect((await client.resolveUserFeedback('A', task.id, saved.id, proof)).feedback).toEqual(saved);
+    lost(saved);
+    await expect(client.resolveUserFeedback('A', task.id, saved.id, { ...proof, headSha: 'f'.repeat(40) }))
+      .rejects.toThrow('No reply');
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method ?? 'GET'))
+      .toEqual(['POST', 'GET', 'POST', 'GET', 'POST', 'GET', 'POST', 'GET']);
+    const late = nextResponse();
+    const pending = client.addUserFeedback('A', task.id, payload);
+    client.setConfig('http://other.invalid');
+    late.reject(new Error('Target changed'));
+    await expect(pending).rejects.toThrow('Target changed');
+    expect(fetch).toHaveBeenCalledTimes(9);
   });
 
   it('never retries a rejected create or follows a changed daemon to resolve its result', async () => {

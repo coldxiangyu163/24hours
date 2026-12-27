@@ -2,6 +2,9 @@ import {
   API_ROUTES,
   MAX_ATTACHMENT_UPLOAD_BYTES,
   isPatrolDryRunResponse,
+  feedbackIdForRequest,
+  getTaskUserFeedback,
+  type UserFeedbackEntry,
   type AdapterId,
   type AlertResponse,
   type ApiErrorResponse,
@@ -765,15 +768,45 @@ export class DaemonApiClient {
     });
   }
 
+  private async postFeedback(
+    workspaceId: string, taskId: string, path: string,
+    payload: AddUserFeedbackRequest | ResolveUserFeedbackRequest,
+    matches: (entry: UserFeedbackEntry) => boolean,
+  ): Promise<AddUserFeedbackResponse | ResolveUserFeedbackResponse> {
+    const { baseUrl, authToken } = this;
+    try {
+      const result = await this.request<AddUserFeedbackResponse | ResolveUserFeedbackResponse>(path, {
+        method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000),
+      });
+      if (!result?.feedback?.id || result.task?.id !== taskId || result.task.workspaceId !== workspaceId) {
+        throw new Error('Unexpected feedback receipt');
+      }
+      return result;
+    } catch (reason) {
+      if (baseUrl !== this.baseUrl || authToken !== this.authToken ||
+          (reason instanceof ApiClientError && reason.status < 500 && reason.status !== 408)) throw reason;
+      // Fetch the exact task once. Never use text alone to identify a
+      // submission or repeat a write when a response may have been lost.
+      const read = await this.request<TaskDetailResponse>(API_ROUTES.task(workspaceId, taskId), {
+        cache: 'no-store', signal: AbortSignal.timeout(5_000),
+      }).catch(() => null);
+      const task = read?.task;
+      if (!task || task.id !== taskId || task.workspaceId !== workspaceId ||
+          baseUrl !== this.baseUrl || authToken !== this.authToken) throw reason;
+      const feedback = getTaskUserFeedback(task).find(matches);
+      if (!feedback) throw reason;
+      return { task, feedback };
+    }
+  }
+
   addUserFeedback(
     workspaceId: string,
     taskId: string,
     payload: AddUserFeedbackRequest,
   ): Promise<AddUserFeedbackResponse> {
-    return this.request<AddUserFeedbackResponse>(API_ROUTES.taskFeedback(workspaceId, taskId), {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const id = payload.clientRequestId && feedbackIdForRequest(payload.clientRequestId);
+    return this.postFeedback(workspaceId, taskId, API_ROUTES.taskFeedback(workspaceId, taskId), payload,
+      entry => entry.id === id && entry.text === payload.text && entry.kind === payload.kind);
   }
 
   resolveUserFeedback(
@@ -782,13 +815,13 @@ export class DaemonApiClient {
     feedbackId: string,
     payload: ResolveUserFeedbackRequest,
   ): Promise<ResolveUserFeedbackResponse> {
-    return this.request<ResolveUserFeedbackResponse>(
-      API_ROUTES.taskFeedbackResolve(workspaceId, taskId, feedbackId),
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    );
+    return this.postFeedback(workspaceId, taskId, API_ROUTES.taskFeedbackResolve(workspaceId, taskId, feedbackId),
+      payload, entry => {
+        const receipt = entry.resolution;
+        return entry.id === feedbackId && receipt?.resolvedBy.type === 'human' &&
+          receipt.headSha === payload.headSha && receipt.conclusion === payload.conclusion.trim() &&
+          receipt.evidence === payload.evidence.trim();
+      });
   }
 
   getMergePreview(workspaceId: string, taskId: string): Promise<MergePreviewResponse> {

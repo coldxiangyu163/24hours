@@ -2654,6 +2654,9 @@ export function validateAddUserFeedbackRequest(
   if (input.kind !== 'requirement' && input.kind !== 'suggestion') {
     errors.push('kind must be "requirement" or "suggestion".');
   }
+  if (input.clientRequestId !== undefined && !isFeedbackRequestId(input.clientRequestId)) {
+    errors.push('clientRequestId must be 1-128 letters, digits, underscores or hyphens.');
+  }
   for (const field of FEEDBACK_SPOOF_FIELDS) {
     if (input[field] !== undefined && input[field] !== null && input[field] !== '') {
       errors.push(`${field} is not allowed for human user feedback.`);
@@ -2670,8 +2673,13 @@ export function validateAddUserFeedbackRequest(
     data: {
       text: rawText as string,
       kind: input.kind as AddUserFeedbackRequest['kind'],
+      ...(typeof input.clientRequestId === 'string' ? { clientRequestId: input.clientRequestId } : {}),
     },
   };
+}
+
+export function isFeedbackRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
 export function validateResolveUserFeedbackRequest(
@@ -2694,6 +2702,11 @@ export function validateResolveUserFeedbackRequest(
   }
   if (!evidence) errors.push('evidence must be a non-empty string or non-empty string array.');
   else if (evidence.length > 20000) errors.push('evidence must be at most 20000 characters.');
+  const expectedResolvedAt = input.expectedResolvedAt;
+  if (expectedResolvedAt !== undefined && expectedResolvedAt !== null &&
+      (typeof expectedResolvedAt !== 'string' || !Number.isFinite(Date.parse(expectedResolvedAt)))) {
+    errors.push('expectedResolvedAt must be a timestamp or null.');
+  }
   if (input.headSha !== undefined) {
     if (typeof input.headSha !== 'string' || !/^[0-9a-fA-F]{7,40}$/.test(input.headSha.trim())) {
       errors.push('headSha must be a 7-40 character hex Git SHA.');
@@ -2718,6 +2731,7 @@ export function validateResolveUserFeedbackRequest(
     data: {
       conclusion,
       evidence,
+      ...(expectedResolvedAt === null || typeof expectedResolvedAt === 'string' ? { expectedResolvedAt } : {}),
       ...(typeof input.headSha === 'string' && input.headSha.trim()
         ? { headSha: input.headSha.trim() }
         : {}),

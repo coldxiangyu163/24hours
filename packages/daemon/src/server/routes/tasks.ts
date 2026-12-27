@@ -803,7 +803,6 @@ export async function handleWorkspaceTasksRoutes(
       return true;
     }
     const result = await ctx.orchestrator.addUserFeedback(workspaceId, taskId, validated.data);
-    ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
     sendJson(res, 200, result, corsHeaders);
     return true;
   }
@@ -851,7 +850,6 @@ export async function handleWorkspaceTasksRoutes(
       }
       actor = { type: 'advisor', paneId: callerPane.id, paneName: callerPane.name };
       const result = await ctx.orchestrator.resolveUserFeedback(workspaceId, taskId, feedbackId, validated.data, actor);
-      ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
       sendJson(res, 200, result, corsHeaders);
       return true;
     }
@@ -876,7 +874,6 @@ export async function handleWorkspaceTasksRoutes(
       validated.data,
       { type: 'human' },
     );
-    ctx.wsHub.broadcastBoardUpdated(workspaceId, 'task_updated', result.task);
     sendJson(res, 200, result, corsHeaders);
     return true;
   }

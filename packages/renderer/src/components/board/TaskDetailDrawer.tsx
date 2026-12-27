@@ -1072,7 +1072,7 @@ export function TaskDetailDrawer({
   // Check archived / done first, then surface the single stage-appropriate primary action
   type SecondaryWorkflowActionKey = 'dispatch' | 'review' | 'verdict' | 'advisor' | 'verify';
   const isTerminalWorkflowState = feedback.closed;
-  const feedbackSectionContent = <TaskFeedbackSection editor={feedback} sectionRef={feedbackSection} pendingNotes={pendingNotes} />;
+  const feedbackSectionContent = <TaskFeedbackSection key="feedback" editor={feedback} sectionRef={feedbackSection} pendingNotes={pendingNotes} />;
   const primaryActionKey: 'dispatch' | 'review' | 'verdict' | 'advisor' | 'merge' | null =
     isTerminalWorkflowState || (feedback.pending.length > 0 && (task.status === 'review' || task.status === 'ready'))
       ? null
@@ -1777,7 +1777,7 @@ export function TaskDetailDrawer({
               {conflict(conclusionDraft, savedConclusion)}
             </section>
 
-            {feedback.pending.length > 0 && feedbackSectionContent}
+            {feedback.primary.length > 0 && feedbackSectionContent}
 
             {/* Stage-Primary Workflow Action + Default-Collapsed Secondary Actions (before attachments) */}
             {!externalPr && <section data-testid="drawer-workflow-actions" className="space-y-3">
@@ -1994,7 +1994,7 @@ export function TaskDetailDrawer({
               )}
             </section>}
 
-            {feedback.pending.length === 0 && feedbackSectionContent}
+            {feedback.primary.length === 0 && feedbackSectionContent}
 
             {/* Native Local Attachments */}
             <section

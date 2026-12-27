@@ -18,11 +18,13 @@ import { matchesRecipient, type Recipient } from './DispatchRecipient';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { canReceiveTaskPrompt, deliveryProblem, deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { feedbackState } from '../../utils/taskFeedback';
+import { nextClientRequestId } from '../../utils/clientRequestId';
 
 interface ResolutionDraft {
   conclusion: string;
   evidence: string;
   headSha?: string;
+  expectedResolvedAt: string | null;
 }
 
 function hasText(draft?: ResolutionDraft) {
@@ -36,8 +38,10 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
   const entries = useMemo(() => getTaskUserFeedback(task), [task.metadata]);
   const [text, setText] = useState('');
   const [kind, setKind] = useState<UserFeedbackKind>('requirement');
+  const [attempt, setAttempt] = useState<{ text: string; kind: UserFeedbackKind; id: string }>();
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<string | null>(null);
+  const [openResolution, setOpenResolution] = useState<{ id: string; inHistory: boolean } | null>(null);
+  const editing = openResolution?.id ?? null;
   const [drafts, setDrafts] = useState(new Map<string, ResolutionDraft>());
   const [saving, setSaving] = useState<string | null>();
   const busy = saving !== undefined;
@@ -52,12 +56,13 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
 
   function reset() {
     setText('');
+    setAttempt(undefined);
     setReceipt(null);
     setChoice(undefined);
     setExpanded(false);
     setKind('requirement');
     setAdding(false);
-    setEditing(null);
+    setOpenResolution(null);
     setDrafts(new Map());
     setError(undefined);
   }
@@ -83,13 +88,14 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
   function toggleResolution(id: string) {
     if (busy) return;
     if (editing === id) {
-      setEditing(null);
+      setOpenResolution(null);
       return;
     }
     setDrafts(current => hasText(current.get(id)) ? current : new Map(current).set(id, {
       conclusion: '', evidence: '', headSha: head,
+      expectedResolvedAt: entries.find(entry => entry.id === id)?.resolution?.resolvedAt ?? null,
     }));
-    setEditing(id);
+    setOpenResolution({ id, inHistory: !pending.some(entry => entry.id === id) });
     setError(undefined);
   }
 
@@ -106,7 +112,9 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
       return;
     }
     if (!id && !text.trim()) return;
-    if (draft?.headSha && head && draft.headSha !== head) return;
+    const original = entries.find(entry => entry.id === id);
+    if (id && (!original || !draft || draft.headSha !== head ||
+        draft.expectedResolvedAt !== (original.resolution?.resolvedAt ?? null))) return;
     const atStart = session.current;
     const target = syncState.workspaceTargetSeq;
     const destination = useAppStore.getState();
@@ -115,11 +123,18 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     setSaving(id);
     setError(undefined);
     try {
-      const result = id && draft
-        ? await apiClient.resolveUserFeedback(task.workspaceId, task.id, id, {
-            conclusion: draft.conclusion.trim(), evidence: draft.evidence.trim(), headSha: draft.headSha,
-          })
-        : await apiClient.addUserFeedback(task.workspaceId, task.id, { text, kind });
+      let result;
+      if (id && draft) {
+        result = await apiClient.resolveUserFeedback(task.workspaceId, task.id, id, {
+          conclusion: draft.conclusion.trim(), evidence: draft.evidence.trim(), headSha: draft.headSha,
+          expectedResolvedAt: draft.expectedResolvedAt,
+        });
+      } else {
+        const request = attempt?.text === text && attempt.kind === kind
+          ? attempt : { text, kind, id: nextClientRequestId('feedback') };
+        setAttempt(request);
+        result = await apiClient.addUserFeedback(task.workspaceId, task.id, { text, kind, clientRequestId: request.id });
+      }
       if (target !== syncState.workspaceTargetSeq || session.current !== atStart) return;
       useAppStore.setState(state => isDisplayedWorkspace(state, task.workspaceId)
         ? { tasks: mergeTaskUpdate(state.tasks, result.task) } : state);
@@ -129,9 +144,10 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
           next.delete(id);
           return next;
         });
-        setEditing(null);
+        setOpenResolution(null);
       } else {
         setText('');
+        setAttempt(undefined);
         setAdding(false);
       }
       const movedBack = task.status === 'ready' && result.task.status === 'review';
@@ -143,10 +159,12 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
       });
     } catch (reason) {
       if (target !== syncState.workspaceTargetSeq || atStart !== session.current) return;
-      const stale = reason instanceof ApiClientError && reason.code === 'SHA_MISMATCH';
-      setError({ id, message: stale ? t('board.feedback.refreshRequired') :
+      const code = reason instanceof ApiClientError ? reason.code : undefined;
+      const stale = code === 'SHA_MISMATCH';
+      const conflict = code === 'FEEDBACK_UPDATED';
+      setError({ id, message: conflict ? t('board.feedback.updatedRetry') : stale ? t('board.feedback.refreshRequired') :
         reason instanceof Error ? reason.message : String(reason) });
-      if (stale) await reload();
+      if (stale || conflict) await reload();
     } finally {
       if (atStart === session.current) {
         inFlight.current = false;
@@ -155,11 +173,16 @@ export function useTaskFeedback(task: Task, head: string | undefined, reload: ()
     }
   }
 
-  const pending = closed || isExternalPrTask(task)
-    ? []
-    : entries.filter(entry => entry.kind === 'requirement' && feedbackState(entry, head) !== 'resolved');
+  const actionable = !closed && !isExternalPrTask(task);
+  const blocksMerge = (entry: UserFeedbackEntry) => actionable &&
+    entry.kind === 'requirement' && feedbackState(entry, head) !== 'resolved';
+  const pending = entries.filter(blocksMerge);
+  // Keep the focused textarea mounted when another client moves its
+  // entry between groups. Counts and actions still use the live status.
+  const primary = !openResolution || closed ? pending :
+    entries.filter(entry => entry.id === editing ? !openResolution.inHistory : blocksMerge(entry));
   return {
-    task, entries, pending, head, closed, dirty, reset,
+    task, entries, pending, primary, head, closed, dirty, reset,
     receipt, setReceipt, choice, setChoice,
     text, setText, kind, setKind, adding, setAdding,
     editing, drafts, toggleResolution, changeDraft,
@@ -266,15 +289,28 @@ function FeedbackError({ message }: { message: string }) {
   return <p data-testid="feedback-error" role="alert" className="text-xs text-rose-700 [overflow-wrap:anywhere] dark:text-rose-300">{message}</p>;
 }
 
-function ResolutionForm({ id, editor }: { id: string; editor: Editor }) {
+function ResolutionForm({ entry, editor }: { entry: UserFeedbackEntry; editor: Editor }) {
   const { t } = useI18n();
+  const { id } = entry;
   const { head, drafts, changeDraft, busy, error, reload } = editor;
   const draft = drafts.get(id)!;
   const outdated = Boolean(head && draft.headSha && head !== draft.headSha);
+  const revision = entry.resolution?.resolvedAt ?? null;
+  const conflict = revision !== draft.expectedResolvedAt;
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   return (
     <div className="mt-2 space-y-2.5 text-xs text-[var(--text-secondary)]">
+      {conflict && !busy && (
+        <div data-testid="feedback-resolution-conflict" role="status"
+          className="space-y-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 leading-relaxed text-amber-800 dark:text-amber-300">
+          <p>{t('board.feedback.updated')}</p>
+          <button type="button" data-testid="feedback-keep-draft" className={link}
+            onClick={() => changeDraft(id, { expectedResolvedAt: revision })}>
+            {t('board.feedback.reviewed')}
+          </button>
+        </div>
+      )}
       <label className="block">
         {t('board.feedback.conclusionLabel')}
         <textarea ref={input} data-testid="feedback-resolution-conclusion" rows={2} disabled={busy}
@@ -287,7 +323,7 @@ function ResolutionForm({ id, editor }: { id: string; editor: Editor }) {
           value={draft.evidence} onChange={e => changeDraft(id, { evidence: e.target.value })}
           placeholder={t('board.feedback.evidencePlaceholder')} className={field} />
       </label>
-      {!draft.headSha && (
+      {(!draft.headSha || !head) && (
         <p data-testid="feedback-resolution-head-pending" className="text-[var(--text-muted)]">
           {t('board.feedback.candidateHeadPending')}{' '}
           <button type="button" className={link} onClick={() => void reload()}>{t('board.feedback.checkAgain')}</button>
@@ -302,13 +338,13 @@ function ResolutionForm({ id, editor }: { id: string; editor: Editor }) {
           </button>
         </div>
       )}
-      {error?.id === id && <FeedbackError message={error.message} />}
+      {error?.id === id && !conflict && !outdated && <FeedbackError message={error.message} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         {draft.headSha && <span className="text-[0.6875rem] text-[var(--text-muted)]">
           {t('board.feedback.boundSha')} <code title={draft.headSha}>{shortSha(draft.headSha)}</code>
         </span>}
         <button type="button" data-testid="feedback-resolve-submit" className={submit}
-          disabled={busy || !draft.headSha || outdated} onClick={() => void editor.save(id)}>
+          disabled={busy || !head || !draft.headSha || outdated || conflict} onClick={() => void editor.save(id)}>
           {t(editor.saving === id ? 'board.feedback.resolving' : 'board.feedback.resolveSubmit')}
         </button>
       </div>
@@ -362,7 +398,7 @@ function FeedbackRow({ entry, editor }: { entry: UserFeedbackEntry; editor: Edit
           </div>
         </div>
       )}
-      {open && !closed && <ResolutionForm id={id} editor={editor} />}
+      {open && !closed && <ResolutionForm entry={entry} editor={editor} />}
     </li>
   );
 }
@@ -377,8 +413,8 @@ export function TaskFeedbackSection({ editor, sectionRef, pendingNotes }: {
   const { expanded, setExpanded } = editor;
   useEffect(() => { if (adding) addInput.current?.focus(); }, [adding]);
   const pending = editor.pending;
-  const pendingIds = new Set(pending.map(entry => entry.id));
-  const other = entries.filter(entry => !pendingIds.has(entry.id));
+  const primaryIds = new Set(editor.primary.map(entry => entry.id));
+  const other = entries.filter(entry => !primaryIds.has(entry.id));
   const hasOtherDraft = other.some(e => hasText(editor.drafts.get(e.id)));
   if (closed && !entries.length && !editor.dirty) return null;
 
@@ -435,9 +471,9 @@ export function TaskFeedbackSection({ editor, sectionRef, pendingNotes }: {
           {error?.id === null && <FeedbackError message={error.message} />}
         </div>
       )}
-      {pending.length > 0 && (
+      {editor.primary.length > 0 && (
         <ul data-testid="feedback-list" className="mt-2 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
-          {pending.map(entry => <FeedbackRow key={entry.id} entry={entry} editor={editor} />)}
+          {editor.primary.map(entry => <FeedbackRow key={entry.id} entry={entry} editor={editor} />)}
         </ul>
       )}
       {!closed && !isExternalPrTask(editor.task) && (pending.length > 0 || other.some(e => e.status === 'open')) && (

@@ -4,6 +4,7 @@ import type { PaneConfig, Task, TaskAttachment, TaskPriority, WorkspaceConfig } 
 import { useI18n } from '../../i18n';
 import { selectWorkspacePanes, useAppStore } from '../../store/appStore';
 import { dispatchNotice, dispatchPolicy } from '../../utils/deliveries';
+import { nextClientRequestId } from '../../utils/clientRequestId';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 import { DispatchRecipient, type DispatchRole as BatchDispatchTarget, type taskDispatchPlan } from './DispatchRecipient';
@@ -36,25 +37,14 @@ export function parseBatchTaskLines(rawText: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-let batchRowCounter = 0;
-
-export function nextClientRequestId(prefix: 'task' | 'batch' = 'batch'): string {
-  batchRowCounter += 1;
-  const randomPart =
-    typeof globalThis.crypto?.randomUUID === 'function'
-      ? globalThis.crypto.randomUUID().replace(/-/g, '')
-      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-  return `${prefix}_${randomPart}_${batchRowCounter}`;
-}
-
 export function createBatchTaskRows(lines: readonly string[]): BatchTaskRow[] {
   return lines
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .map((title) => {
-      const clientRequestId = nextClientRequestId();
+      const clientRequestId = nextClientRequestId('batch');
       return {
-        id: `batch-row-${batchRowCounter}`,
+        id: `batch-row-${clientRequestId}`,
         clientRequestId,
         title,
         status: 'pending',
@@ -418,7 +408,7 @@ export function BatchTaskChecklistView({
                       onChange={(e) => {
                         const nextTitle = e.target.value.replace(/[\r\n\u2028\u2029]+/g, ' ');
                         const clientRequestId = row.title.trim() !== nextTitle.trim()
-                          ? nextClientRequestId() : row.clientRequestId;
+                          ? nextClientRequestId('batch') : row.clientRequestId;
                         onChangeRows((prev) =>
                           prev.map((item) =>
                             item.id === row.id ? { ...item, title: nextTitle, clientRequestId } : item,

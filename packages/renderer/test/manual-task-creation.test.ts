@@ -1467,7 +1467,11 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(byId('feedback-error').textContent).toContain('offline');
     expect(byId<HTMLTextAreaElement>('feedback-input').value).toBe(feedback.text);
     await click(byId('feedback-submit'));
-    expect(add).toHaveBeenLastCalledWith(workspace.id, task.id, { text: feedback.text, kind: 'requirement' });
+    const firstRequest = add.mock.calls[0]![2].clientRequestId;
+    expect(firstRequest).toMatch(/^feedback_/);
+    expect(add).toHaveBeenLastCalledWith(workspace.id, task.id, {
+      text: feedback.text, kind: 'requirement', clientRequestId: firstRequest,
+    });
     expect(send).not.toHaveBeenCalled();
     expect(byId('task-detail-drawer').dataset.dirty).toBe('false');
     await click(byId('feedback-forward'));
@@ -1476,6 +1480,44 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     }));
     expect(byId('feedback-delivery').textContent).toContain('advisor');
     expect(byId<HTMLButtonElement>('feedback-forward').disabled).toBe(true);
+  });
+
+  it('keeps the focused evidence and requires comparison before replacing a live resolution at the same SHA', async () => {
+    const headSha = 'c'.repeat(40);
+    const item = { id: 'one', text: 'Keep focus', kind: 'requirement', status: 'open', createdAt: timestamp, source: 'human' } as const;
+    const task = makeTask(workspace.id, { title: 'Concurrent edits', status: 'active', currentHeadSha: headSha,
+      metadata: { userFeedback: [item] } });
+    const incoming = { ...item, status: 'resolved' as const, resolution: {
+      conclusion: 'Restored focus', evidence: 'Desktop', resolvedAt: '2026-12-02T01:00:00.000Z',
+      headSha, resolvedBy: { type: 'human' as const },
+    } };
+    const updated = { ...task, metadata: { userFeedback: [incoming] }, updatedAt: incoming.resolution.resolvedAt };
+    const detail = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const resolve = vi.spyOn(apiClient, 'resolveUserFeedback').mockResolvedValue({ feedback: incoming, task: updated });
+    await act(() => { useAppStore.setState({ tasks: [task], selectedTaskId: task.id }); });
+    await click(byId('feedback-resolve-one'));
+    await fill(byId<HTMLTextAreaElement>('feedback-resolution-conclusion'), 'Tested both layouts');
+    const evidence = byId<HTMLTextAreaElement>('feedback-resolution-evidence');
+    await fill(evidence, 'Mobile and desktop');
+    evidence.focus();
+    evidence.setSelectionRange(1, 4);
+    detail.mockResolvedValue({ task: updated, events: [], handoffs: [] });
+    await act(() => { useAppStore.setState({ tasks: [updated] }); });
+    expect(byId('feedback-resolution').textContent).toContain('Desktop');
+    expect(byId('feedback-resolution-conflict')).toBeTruthy();
+    expect(document.activeElement).toBe(evidence);
+    expect([evidence.selectionStart, evidence.selectionEnd]).toEqual([1, 4]);
+    const save = byId<HTMLButtonElement>('feedback-resolve-submit');
+    expect(save.disabled).toBe(true);
+    await click(save);
+    await click(byId('feedback-keep-draft'));
+    expect(resolve).not.toHaveBeenCalled();
+    expect(evidence.value).toBe('Mobile and desktop');
+    await click(save);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(workspace.id, task.id, item.id, {
+      conclusion: 'Tested both layouts', evidence: 'Mobile and desktop', headSha,
+      expectedResolvedAt: incoming.resolution.resolvedAt,
+    });
   });
 
   it('waits for current candidate SHA before enabling feedback resolution and retains a captured SHA across HEAD changes', async () => {

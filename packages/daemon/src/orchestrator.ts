@@ -12,6 +12,7 @@ import {
   getTaskExternalPr,
   getTaskReviewDecision,
   getTaskUserFeedback,
+  feedbackIdForRequest,
   resolvePanePromptAdapterSupport,
   evaluateUserFeedbackGate,
   USER_FEEDBACK_METADATA_KEY,
@@ -1837,11 +1838,20 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
     return this.runTaskExclusive(workspaceId, taskId, async (task) => {
+      const entries = getTaskUserFeedback(task);
+      const id = req.clientRequestId ? feedbackIdForRequest(req.clientRequestId) : `fb_${randomUUID()}`;
+      const existing = entries.find(entry => entry.id === id);
+      if (existing) {
+        if (existing.kind !== req.kind || existing.text !== req.text) {
+          throw new DaemonHttpError(409, 'FEEDBACK_REQUEST_CONFLICT', 'This request already saved different feedback.');
+        }
+        return { feedback: existing, task: await this.withCurrentHeadSha(workspace, task) };
+      }
       if (isClosedTask(task)) {
         throw new DaemonHttpError(409, 'TASK_CLOSED', 'Cannot add feedback to a completed or archived task.');
       }
       const entry: UserFeedbackEntry = {
-        id: `fb_${randomUUID()}`,
+        id,
         text: req.text,
         kind: req.kind,
         status: 'open',
@@ -1850,7 +1860,7 @@ export class Orchestrator {
       };
       const metadata = {
         ...(task.metadata ?? {}),
-        [USER_FEEDBACK_METADATA_KEY]: [...getTaskUserFeedback(task), entry],
+        [USER_FEEDBACK_METADATA_KEY]: [...entries, entry],
       };
       const demoteReady = entry.kind === 'requirement' && task.status === 'ready';
       const patch: InternalTaskUpdatePatch = {
@@ -1942,11 +1952,26 @@ export class Orchestrator {
       if (targetIndex < 0) {
         throw new DaemonHttpError(404, 'FEEDBACK_NOT_FOUND', `Feedback ${feedbackId} not found on task ${latestTask.id}.`);
       }
+      const current = entries[targetIndex]!;
+      const previous = current.resolution;
+      if (req.expectedResolvedAt !== undefined && req.expectedResolvedAt !== (previous?.resolvedAt ?? null)) {
+        // An exact retry of a saved answer is read-only. A different
+        // answer must first be compared with the new receipt, even at
+        // the same Git HEAD.
+        if (previous && previous.headSha === currentHead &&
+            previous.conclusion === req.conclusion.trim() && previous.evidence === req.evidence.trim() &&
+            previous.resolvedBy.type === actor.type && previous.resolvedBy.paneId === actor.paneId) {
+          return { feedback: current, task: await this.withCurrentHeadSha(workspace, latestTask) };
+        }
+        throw new DaemonHttpError(409, 'FEEDBACK_UPDATED', 'Review the newer feedback resolution before updating it.');
+      }
+      // Two writes in the same millisecond still need distinct revisions.
+      const priorTime = Date.parse(previous?.resolvedAt ?? '');
       const resolution: UserFeedbackResolution = {
         conclusion: req.conclusion.trim(),
         evidence: req.evidence.trim(),
         headSha: currentHead,
-        resolvedAt: new Date().toISOString(),
+        resolvedAt: new Date(Math.max(Date.now(), Number.isFinite(priorTime) ? priorTime + 1 : 0)).toISOString(),
         resolvedBy:
           actor.type === 'advisor'
             ? {
@@ -1957,7 +1982,7 @@ export class Orchestrator {
             : { type: 'human' },
       };
       const updatedEntry: UserFeedbackEntry = {
-        ...entries[targetIndex]!,
+        ...current,
         status: 'resolved',
         resolution,
       };

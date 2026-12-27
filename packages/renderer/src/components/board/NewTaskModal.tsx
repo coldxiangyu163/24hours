@@ -17,6 +17,7 @@ import {
 import { useI18n } from '../../i18n';
 import { selectWorkspacePanes, useAppStore } from '../../store/appStore';
 import { dispatchNotice, dispatchPolicy } from '../../utils/deliveries';
+import { nextClientRequestId } from '../../utils/clientRequestId';
 import { getPriorityLabel } from '../../utils/format';
 import {
   hasClipboardFileOrImage,
@@ -30,7 +31,6 @@ import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
 import {
   BatchTaskChecklistView,
   createBatchTaskRows,
-  nextClientRequestId,
   parseBatchTaskLines,
   type BatchTaskRow,
 } from './BatchTaskChecklist';

@@ -138,6 +138,59 @@ afterEach(async () => {
 });
 
 describe('user feedback on tasks', () => {
+  it('deduplicates one feedback submission without collapsing intentional repeats or other tasks', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const task = daemon.store.createTask(setup.ws.id, { title: 'One task', status: 'ready' })!;
+    const another = daemon.store.createTask(setup.ws.id, { title: 'Another task' })!;
+    const post = (id: string, data: object) => jsonFetch(feedbackUrl(setup, id), {
+      method: 'POST', body: JSON.stringify(data),
+    });
+    const payload = { clientRequestId: 'form_2e2b121e', text: '  Keep the original wording  ', kind: 'requirement' };
+    const results = await Promise.all(Array.from({ length: 6 }, () => post(task.id, payload)));
+    expect(results.map(result => result.status)).toEqual(Array(6).fill(200));
+    expect(new Set(results.map(result => result.json.feedback.id)).size).toBe(1);
+    expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'feedback_added')).toHaveLength(1);
+    expect(getTaskUserFeedback(daemon.store.getTask(task.id)!)).toMatchObject([{ text: payload.text }]);
+    expect((await post(task.id, { ...payload, text: payload.text.trim() })).status).toBe(409);
+    expect((await post(task.id, { ...payload, kind: 'suggestion' })).status).toBe(409);
+    expect((await post(task.id, { ...payload, clientRequestId: '../bad/id' })).status).toBe(400);
+    expect((await post(another.id, payload)).status).toBe(200);
+    expect((await post(task.id, { ...payload, clientRequestId: 'another_request' })).status).toBe(200);
+    expect(getTaskUserFeedback(daemon.store.getTask(task.id)!)).toHaveLength(2);
+    expect(getTaskUserFeedback(daemon.store.getTask(another.id)!)).toHaveLength(1);
+  });
+
+  it('detects two edits to one receipt at the same HEAD and accepts only an exact retry or a reviewed revision', async () => {
+    const daemon = await startDaemon();
+    const setup = setupWorkspace(daemon);
+    const { task, headSha } = await createTaskWithCommit(setup, 'Concurrent proof');
+    const { feedback } = await daemon.orchestrator.addUserFeedback(setup.ws.id, task.id,
+      { text: 'Keep keyboard focus', kind: 'requirement' });
+    const url = resolveFeedbackUrl(setup, task.id, feedback.id);
+    const post = (body: object) => jsonFetch(url, { method: 'POST', body: JSON.stringify(body) });
+    const data = { conclusion: 'Focus returned', evidence: 'Chrome', headSha, expectedResolvedAt: null };
+    const other = { ...data, evidence: 'Firefox' };
+    const attempts = await Promise.all([post(data), post(other)]);
+    expect(attempts.map(a => a.status).sort()).toEqual([200, 409]);
+    expect(attempts.find(a => a.status === 409)!.json.error.code).toBe('FEEDBACK_UPDATED');
+    const first = attempts.find(a => a.status === 200)!.json.feedback.resolution;
+    const winner = first.evidence === data.evidence ? data : other;
+    const retry = await post(winner);
+    expect(retry.status).toBe(200);
+    expect(retry.json.feedback.resolution).toEqual(first);
+    expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'feedback_resolved')).toHaveLength(1);
+    const edit = { ...data, evidence: 'Chrome and Firefox', expectedResolvedAt: first.resolvedAt };
+    expect((await post({ ...edit, expectedResolvedAt: false })).status).toBe(400);
+    const second = await post(edit);
+    expect(second.status).toBe(200);
+    expect(second.json.feedback.resolution.resolvedAt).not.toBe(first.resolvedAt);
+    expect((await post({ ...edit, evidence: 'Outdated' })).status).toBe(409);
+    expect((await post({ ...edit, headSha: 'b'.repeat(40) })).json.error.code).toBe('SHA_MISMATCH');
+    expect(getTaskUserFeedback(daemon.store.getTask(task.id)!)[0]!.resolution?.evidence).toBe(edit.evidence);
+    expect(daemon.store.listTaskEvents(task.id).filter(e => e.type === 'feedback_resolved')).toHaveLength(2);
+  });
+
   it('gives only an authorized Advisor the applicable local decision and receipt instructions', async () => {
     const daemon = await startDaemon();
     const setup = setupWorkspace(daemon, { reviewMode: 'adaptive' });

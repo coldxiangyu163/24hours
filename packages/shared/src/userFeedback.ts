@@ -34,6 +34,12 @@ export interface UserFeedbackEntry {
 export interface AddUserFeedbackRequest {
   text: string;
   kind: UserFeedbackKind;
+  /** Stable for one submission, including retries. Scoped to this task. */
+  clientRequestId?: string;
+}
+
+export function feedbackIdForRequest(clientRequestId: string): string {
+  return 'fb_client_' + clientRequestId;
 }
 
 export interface AddUserFeedbackResponse {
@@ -46,6 +52,8 @@ export interface ResolveUserFeedbackRequest {
   evidence: string;
   headSha?: string;
   callerPaneId?: string;
+  /** null expects an open entry. Omission preserves the legacy update behavior. */
+  expectedResolvedAt?: string | null;
 }
 
 export interface ResolveUserFeedbackResponse {
