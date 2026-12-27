@@ -9,6 +9,7 @@ import {
 import { apiClient } from './api/client';
 import { wsClient } from './api/ws';
 import { LOCALE_STORAGE_KEY, normalizeLocale, useI18n, type TranslationKey } from './i18n';
+import { draftKey } from './store/windowDrafts';
 import { syncNativeWindowTheme, useAppStore, type SettingsTabId } from './store/appStore';
 import { BrandIcon } from './components/common/BrandIcon';
 import { ConfirmDialog } from './components/layout/ConfirmDialog';
@@ -224,7 +225,12 @@ function Workbench() {
   const setLocale = useAppStore((s) => s.setLocale);
   const setWindowFullScreen = useAppStore((s) => s.setWindowFullScreen);
 
-  const [newTaskModalOpen, setNewTaskModalOpen] = useState(false);
+  const [newTaskTarget, setNewTaskTarget] = useState<string | null>(null);
+  const composerScope = useAppStore(state => draftKey(state));
+  const newTaskModalOpen = Boolean(newTaskTarget && newTaskTarget === composerScope);
+  const setNewTaskModalOpen = useCallback((open: boolean) => {
+    setNewTaskTarget(open ? draftKey(useAppStore.getState()) : null);
+  }, []);
   const openNewTask = () => {
     if (!hasVisibleModal()) setNewTaskModalOpen(true);
   };
@@ -237,9 +243,14 @@ function Workbench() {
     // An import can finish after switching machines or deleting a workspace.
     // Never open a requested form under a replacement workspace.
     setDigestWorkspaceId(null);
-    setNewTaskModalOpen(false);
     setNewPatrolModalOpen(false);
   }, [activeWorkspaceId]);
+  useEffect(() => {
+    // An intentional resume can finish in the same render as workspace selection.
+    const state = useAppStore.getState();
+    const visible = state.activeWorkspaceId === state.activeWorkspace?.id ? draftKey(state) : null;
+    setNewTaskTarget(scope => scope === visible ? scope : null);
+  }, [activeWorkspaceId, composerScope]);
   const [navigationDialog, setNavigationDialog] = useState<'drawer' | 'palette' | 'inbox' | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readSidebarViewportWidth);
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadPreferredSidebarWidth);

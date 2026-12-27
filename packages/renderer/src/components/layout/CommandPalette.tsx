@@ -5,6 +5,7 @@ import {
   FileDiff,
   FolderGit2,
   FileText,
+  FilePenLine,
   FolderOpen,
   GitCommitHorizontal,
   Inbox,
@@ -39,7 +40,8 @@ import {
 } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
-import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
+import { syncState } from '../../store/syncRuntime';
+import { detailDraftKey, draftKey, listWorkspaceDrafts, removeDetailDraft, useWindowDraftKeys } from '../../store/windowDrafts';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { pendingRequirements } from '../../utils/taskFeedback';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
@@ -72,6 +74,7 @@ export interface PaletteItem {
   taskSeq?: number;
   /** When true, hidden from the unfiltered default list and surfaced when searching. */
   searchOnly?: boolean;
+  draft?: boolean;
   run: () => void;
 }
 
@@ -307,7 +310,7 @@ function renderHighlightedTitle(title: string, rawQuery: string): ReactNode {
   return (
     <>
       {title.slice(0, idx)}
-      <mark className="rounded-xs bg-[var(--accent-soft)] px-0.5 text-[var(--accent-fg)]">
+      <mark className="rounded-xs bg-[var(--accent-soft)] px-0.5 font-semibold text-[var(--text-primary)] underline decoration-[var(--accent-fg)] underline-offset-2">
         {title.slice(idx, idx + q.length)}
       </mark>
       {title.slice(idx + q.length)}
@@ -330,7 +333,9 @@ function CommandPaletteBody({
 }: CommandPaletteProps) {
   const { locale, setLocale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const hasDraft = useHasWindowDraft(useAppStore(s => draftKey(s)));
+  const composerScope = useAppStore(s => draftKey(s));
+  const draftKeys = useWindowDraftKeys();
+  const hasDraft = Boolean(composerScope && draftKeys.has(composerScope));
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const panes = useAppStore((s) => s.panes);
@@ -492,19 +497,74 @@ function CommandPaletteBody({
       },
     ];
 
-    // Create actions (New Workspace merged into Create — no orphan 1-item group)
+    const createTask: PaletteItem | null = activeWorkspace && {
+      id: 'action-new-task',
+      category: hasDraft ? t('palette.category.drafts') : createCategory,
+      title: t(hasDraft ? 'board.draft.resume' : 'palette.newTask'),
+      subtitle: activeWorkspace.name,
+      keywords: 'new task add ticket issue card 新建 任务' + (hasDraft ? ' draft resume 草稿 继续' : ''),
+      aliases: hasDraft ? [activeWorkspace.name, t('board.draft.short')] : undefined,
+      shortcut: shortcutFor('new_task'),
+      icon: hasDraft ? FilePenLine : Plus,
+      draft: hasDraft,
+      run: onNewTask,
+    };
+    if (createTask && hasDraft) result.push(createTask);
+    const draftTaskIds = new Set<string>();
+    const drafts = listWorkspaceDrafts(useAppStore.getState(), workspaces, draftKeys);
+    const target = syncState.workspaceTargetSeq;
+    let visibleDrafts = 0;
+    for (const { workspaceId, name, key, taskId } of drafts) {
+      // The current workspace's composer already has its own shortcut below.
+      if (key === composerScope) continue;
+      const current = workspaceId === activeWorkspace?.id;
+      const summary = workspaceSummaries[workspaceId];
+      const activeTask = taskId && current ? tasks.find(task => task.id === taskId) : undefined;
+      const regular = activeTask ? taskItem(workspaceId, activeTask, false) : undefined;
+      const card = taskId ? activeTask ?? summary?.tasks?.find(task => task.id === taskId) ??
+        summary?.taskHistory?.find(task => task.id === taskId) : undefined;
+      if (card && 'status' in card && (card.status === 'done' || ('archived' in card && card.archived))) continue;
+      if (taskId && current) draftTaskIds.add(taskId);
+      const label = card ? (card.seq ? '#' + card.seq + ' ' : '') + card.title :
+        taskId ? t('palette.savedTaskDraft', { id: taskId.slice(-6) }) : t('board.draft.resume');
+      result.push({
+        id: taskId ? 'task-' + taskId : 'draft-new-' + workspaceId,
+        title: label,
+        category: t('palette.category.drafts'),
+        subtitle: name,
+        taskSeq: regular?.taskSeq,
+        aliases: [name, t('board.draft.short'), ...(regular?.aliases ?? [])],
+        keywords: 'draft resume continue 草稿 继续 ' + (taskId ? 'evidence feedback review 证据 反馈 评审 ' : 'new task 新建 任务 ') +
+          (regular?.keywords ?? ''),
+        icon: FilePenLine,
+        draft: true,
+        searchOnly: visibleDrafts++ >= 4,
+        run: () => {
+          const start = useAppStore.getState();
+          if (target !== syncState.workspaceTargetSeq || start.selectedTaskId) return;
+          void navigateToWorkspace(workspaceId, () => {
+            const state = useAppStore.getState();
+            if (target !== syncState.workspaceTargetSeq || state.selectedTaskId ||
+                state.activeWorkspace?.id !== workspaceId || state.activeWorkspaceId !== workspaceId) return;
+            if (!taskId) {
+              if (draftKey(state) === key) onNewTask();
+              return;
+            }
+            const task = state.tasks.find(task => task.id === taskId);
+            if (!task || task.archived || task.status === 'done' || task.mergedSha) {
+              removeDetailDraft(state, workspaceId, taskId);
+              state.pushToast({ title: t('palette.draftUnavailable'), tone: 'info' });
+              return;
+            }
+            if (detailDraftKey(state, task) === key) void handleNotificationTarget({ workspaceId, taskId, view: 'board' });
+          });
+        },
+      });
+    }
+
+    if (createTask && !hasDraft) result.push(createTask);
     if (activeWorkspace) {
       result.push(
-        {
-          id: 'action-new-task',
-          category: createCategory,
-          title: t(hasDraft ? 'board.draft.resume' : 'palette.newTask'),
-          subtitle: activeWorkspace.name,
-          keywords: 'new task add ticket issue card 新建 任务' + (hasDraft ? ' draft resume 草稿 继续' : ''),
-          shortcut: shortcutFor('new_task'),
-          icon: Plus,
-          run: () => onNewTask(),
-        },
         {
           id: 'action-new-patrol',
           category: createCategory,
@@ -700,6 +760,7 @@ function CommandPaletteBody({
 
       let visibleOpenTasks = 0;
       for (const task of sortedTasks) {
+        if (draftTaskIds.has(task.id)) continue;
         const isOpenTask = !task.archived && task.status !== 'done';
         const showInDefault = isOpenTask && visibleOpenTasks < 10;
         if (showInDefault) visibleOpenTasks += 1;
@@ -828,6 +889,8 @@ function CommandPaletteBody({
   }, [
     activeWorkspace,
     hasDraft,
+    composerScope,
+    draftKeys,
     workspaces,
     workspaceSummaries,
     panes,
@@ -883,14 +946,13 @@ function CommandPaletteBody({
     for (const item of items) consider(item);
     // Score summaries synchronously so Enter never races a history request. Loaded rows win.
     if (activeWorkspace && history?.length) {
-      const loaded = new Set<string>();
-      for (const task of tasks) loaded.add(task.id);
+      const loaded = new Set(items.map(item => item.id));
       for (const task of history) {
-        if (!loaded.has(task.id) && task.title) consider(taskItem(activeWorkspace.id, task, true));
+        if (!loaded.has('task-' + task.id) && task.title) consider(taskItem(activeWorkspace.id, task, true));
       }
     }
     return matches.sort((a, b) => b.score - a.score).slice(0, 120).map(entry => entry.item);
-  }, [items, query, activeWorkspace, history, tasks, taskItem]);
+  }, [items, query, activeWorkspace, history, taskItem]);
 
   const activeIndex =
     filtered.length > 0 ? Math.min(Math.max(selectedIndex, 0), filtered.length - 1) : -1;
@@ -1042,7 +1104,7 @@ function CommandPaletteBody({
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition ${
+                    className={`focus-ring-inset relative flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1 text-left transition pointer-coarse:min-h-11 ${
                       isSelected
                         ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
                         : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]/70'
@@ -1069,19 +1131,19 @@ function CommandPaletteBody({
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.statusDotClass}`}
                         />
                       )}
-                      <div className="flex min-w-0 items-baseline overflow-hidden">
-                        <span className="max-w-full shrink-0 text-[0.78125rem] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                      <div className={`flex min-w-0 overflow-hidden ${item.draft ? 'flex-col gap-0.5' : 'items-baseline'}`}>
+                        <span className={`max-w-full shrink-0 text-[0.78125rem] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere] ${item.draft ? 'line-clamp-2' : ''}`}>
                           {renderHighlightedTitle(item.title, query)}
                         </span>
                         {item.subtitle && (
-                          <span className="ml-2 min-w-0 truncate text-[0.6875rem] text-[var(--text-faint)]">
+                          <span className={`min-w-0 max-w-full truncate text-[0.6875rem] ${item.draft ? 'text-[var(--text-secondary)]' : 'ml-2 text-[var(--text-faint)]'}`}>
                             {item.subtitle}
                           </span>
                         )}
                       </div>
                     </div>
                     {item.shortcut && (
-                      <kbd className="font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)]">
+                      <kbd className={`font-mono-code shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.625rem] leading-none text-[var(--text-muted)] ${item.draft ? 'hidden sm:inline' : ''}`}>
                         {item.shortcut}
                       </kbd>
                     )}

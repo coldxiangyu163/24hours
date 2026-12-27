@@ -12,6 +12,7 @@ import { MergeGateCard } from '../src/components/board/MergeGateCard';
 import { resolveTaskTargetPane, shouldShowTaskJumpButton } from '../src/components/board/TaskCard';
 import { translate } from '../src/i18n';
 import { resetWorkspaceSync, useAppStore } from '../src/store/appStore';
+import { clearWindowDrafts, detailDraftKey, draftGeneration, draftKey, writeWindowDraft } from '../src/store/windowDrafts';
 
 vi.mock('../src/components/panes/PanesView', () => ({ PanesView: () => null }));
 
@@ -118,6 +119,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(() => root.unmount());
+  clearWindowDrafts();
   container.remove();
   resetWorkspaceSync();
   useAppStore.setState(initialState, true);
@@ -159,6 +161,67 @@ async function openActions(origin: 'card' | 'drawer') {
 }
 
 describe('task actions', () => {
+  it('finds local drafts across workspaces, keeps exact task numbers local, and never searches private draft text', async () => {
+    const current = { ...inboxTask, seq: 1, title: 'Same title' };
+    const remote = { ...current, id: 'other-one', workspaceId: advisorTarget.id };
+    const body = 'Local-only private text';
+    const state = useAppStore.getState();
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockResolvedValue({
+      workspace: advisorTarget, tasks: [remote], panes: [], handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [],
+    });
+    await act(() => {
+      useAppStore.setState({ tasks: [current], workspaceSummaries: {
+        [advisorTarget.id]: { tasks: [remote], openTaskCount: 1, runningPaneCount: 0, enabledPatrolCount: 0 },
+      } });
+      for (const task of [current, remote]) writeWindowDraft(detailDraftKey(state, task),
+        { createdAt: task.createdAt, note: { text: body, kind: 'suggestion' }, resolutions: [] }, draftGeneration());
+      writeWindowDraft(detailDraftKey({ ...state, activeMachineId: 'other-machine' }, { ...remote, id: 'foreign' }),
+        { createdAt: remote.createdAt, note: { text: body, kind: 'suggestion' }, resolutions: [] }, draftGeneration());
+    });
+    await click('command-palette-trigger');
+    const input = byId<HTMLInputElement>('command-palette-input');
+    const search = (value: string) => act(() => {
+      Reflect.set(HTMLInputElement.prototype, 'value', value, input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await search('draft');
+    expect(byId('command-palette').textContent).not.toContain(body);
+    expect(query('command-item-task-foreign')).toBeNull();
+    expect(byId('command-item-task-other-one').textContent).toContain(advisorTarget.name);
+    expect(container.querySelectorAll('[data-testid="command-item-task-inbox"]')).toHaveLength(1);
+    await search(body);
+    expect(query('command-item-task-inbox')).toBeNull();
+    expect(query('command-item-task-other-one')).toBeNull();
+    await search('#1');
+    expect(byId('command-item-task-inbox').getAttribute('aria-selected')).toBe('true');
+    await search(advisorTarget.name + ' draft #1');
+    await press(input, 'Enter');
+    expect(useAppStore.getState().activeWorkspaceId).toBe(advisorTarget.id);
+    expect(useAppStore.getState().selectedTaskId).toBe(remote.id);
+    await click('detail-resume-feedback');
+    expect(byId<HTMLTextAreaElement>('feedback-input').value).toBe(body);
+  });
+
+  it('opens a composer draft only after selecting the owning workspace', async () => {
+    const target = queueTarget;
+    const text = 'Write this later';
+    const key = draftKey(useAppStore.getState(), 'new-task', target.id);
+    await act(() => {
+      writeWindowDraft(key, { title: '', description: text, priority: 'medium', branchName: '', labelsInput: '',
+        destination: target.id, route: 'none', recipient: null, attachments: [], rows: null }, draftGeneration());
+    });
+    const response = Promise.withResolvers<Awaited<ReturnType<typeof apiClient.getWorkspaceSnapshot>>>();
+    vi.spyOn(apiClient, 'getWorkspaceSnapshot').mockReturnValue(response.promise);
+    await click('command-palette-trigger');
+    await click('command-item-draft-new-' + target.id);
+    expect(query('new-task-modal')).toBeNull();
+    await act(async () => response.resolve({
+      workspace: target, tasks: [], panes: [], handoffs: [], patrols: [], recentPatrolRuns: [], alerts: [],
+    }));
+    expect(byId<HTMLTextAreaElement>('task-desc-input').value).toBe(text);
+    expect(useAppStore.getState().activeWorkspaceId).toBe(target.id);
+  });
+
   it.each(['top bar', 'Ctrl+K'] as const)('replaces the command palette opened via %s with the new-task dialog', async (entry) => {
     if (entry === 'top bar') {
       await click('command-palette-trigger');

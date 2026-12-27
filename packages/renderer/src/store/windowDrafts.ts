@@ -66,22 +66,52 @@ function subscribe(listener: () => void) {
   return () => { subscribers.delete(listener); };
 }
 
-// A board with many cards needs one subscription, not a storage read
-// for each card on every terminal event. Enumerate keys only on add/remove.
-export function useDetailDraftIds(scope: string | null) {
+// Enumerate keys only on add/remove. The command palette must never
+// read, index or display the contents of a private draft.
+export function useWindowDraftKeys() {
   const version = useSyncExternalStore(subscribe, () => presenceVersion, () => 0);
   return useMemo(() => {
-    const ids = new Set<string>();
-    if (!scope) return ids;
-    const start = scope + '/';
-    const add = (key: string | null) => { if (key?.startsWith(start)) ids.add(key.slice(start.length)); };
-    volatile.forEach((_, key) => add(key));
+    const keys = new Set(volatile.keys());
     try {
       const storage = window.sessionStorage;
-      for (let i = 0; i < storage.length; i++) add(storage.key(i));
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i);
+        if (key?.startsWith(prefix)) keys.add(key);
+      }
     } catch { /* memory-only mode */ }
+    return keys;
+  }, [version]);
+}
+
+export function useDetailDraftIds(scope: string | null) {
+  const keys = useWindowDraftKeys();
+  return useMemo(() => {
+    const ids = new Set<string>();
+    const start = scope && scope + '/';
+    if (start) for (const key of keys) if (key.startsWith(start)) ids.add(key.slice(start.length));
     return ids;
-  }, [scope, version]);
+  }, [scope, keys]);
+}
+
+export function listWorkspaceDrafts(
+  state: Context, workspaces: readonly { id: string; name: string }[], keys: ReadonlySet<string>,
+) {
+  const result: { workspaceId: string; name: string; key: string; taskId?: string }[] = [];
+  if (!keys.size) return result;
+  const scopes = new Map<string, { id: string; name: string }>();
+  for (const workspace of workspaces) {
+    const key = draftKey(state, 'new-task', workspace.id);
+    if (key && keys.has(key)) result.push({ workspaceId: workspace.id, name: workspace.name, key });
+    const scope = draftKey(state, 'detail', workspace.id);
+    if (scope) scopes.set(scope, workspace);
+  }
+  for (const key of keys) {
+    const end = key.lastIndexOf('/');
+    const workspace = scopes.get(key.slice(0, end));
+    const taskId = key.slice(end + 1);
+    if (workspace && taskId) result.push({ workspaceId: workspace.id, name: workspace.name, key, taskId });
+  }
+  return result;
 }
 
 export function useHasWindowDraft(key: string | null) {
