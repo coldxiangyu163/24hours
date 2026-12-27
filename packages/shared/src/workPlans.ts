@@ -4,6 +4,7 @@ import {
 } from './orders.js';
 import { isRecord } from './validation.js';
 
+export const MAX_PLAN_STEPS = 30;
 export const PLAN_SCHEMA = '24hours.plan.v1' as const;
 export const PLAN_RECEIPT_SCHEMA = '24hours.plan-receipt.v1' as const;
 export type PlanStep = Omit<WorkOrder, 'schema' | 'baseSha' | 'executor'> & { dependsOn: string[] };
@@ -48,12 +49,28 @@ export function stepOrder(step: PlanStep, baseSha: string): WorkOrder {
   return parseWorkOrder({ schema: ORDER_SCHEMA, executor: '24hours', baseSha, ...item });
 }
 
+/** Input must already be in dependency order. Used by the editor and the wire parser. */
+export function missingPlanDependency(steps: Pick<PlanStep, 'externalId' | 'allowedPaths' | 'dependsOn'>[]) {
+  const predecessors = new Map<string, Set<string>>();
+  const writers = new Map<string, string>();
+  for (const step of steps) {
+    const ancestors = new Set(step.dependsOn);
+    for (const id of step.dependsOn) for (const parent of predecessors.get(id)!) ancestors.add(parent);
+    for (const path of step.allowedPaths) {
+      const prior = writers.get(path);
+      if (prior && !ancestors.has(prior)) return { prior, step: step.externalId, path };
+      writers.set(path, step.externalId);
+    }
+    predecessors.set(step.externalId, ancestors);
+  }
+}
+
 /** Stable topological order. Parallelizable steps stay serial on a single local target. */
 export function parseWorkPlan(raw: unknown): WorkPlan {
   if (!isRecord(raw) || !onlyKeys(raw, ['schema', 'executor', 'externalId', 'goal', 'baseSha', 'autoAdvanceOnMerge', 'steps']) ||
       raw.schema !== PLAN_SCHEMA || raw.executor !== '24hours' || !validOrderId(raw.externalId) ||
       !validOrderText(raw.goal, 1500) || !fullOrderSha(raw.baseSha) || !Array.isArray(raw.steps) ||
-      !raw.steps.length || raw.steps.length > 30 || (raw.autoAdvanceOnMerge !== undefined && typeof raw.autoAdvanceOnMerge !== 'boolean')) {
+      !raw.steps.length || raw.steps.length > MAX_PLAN_STEPS || (raw.autoAdvanceOnMerge !== undefined && typeof raw.autoAdvanceOnMerge !== 'boolean')) {
     throw new Error('Provide a work plan with a goal, full base commit and 1–30 bounded steps.');
   }
   const baseSha = raw.baseSha;
@@ -72,21 +89,15 @@ export function parseWorkPlan(raw: unknown): WorkPlan {
       allowedPaths, acceptance, dependsOn: [...dependsOn].sort() });
   }
   const steps: PlanStep[] = [];
-  const predecessors = new Map<string, Set<string>>();
-  const writers = new Map<string, string>();
+  const placed = new Set<string>();
   while (steps.length < byId.size) {
-    const step = [...byId.values()].find(s => !predecessors.has(s.externalId) && s.dependsOn.every(id => predecessors.has(id)));
+    const step = [...byId.values()].find(s => !placed.has(s.externalId) && s.dependsOn.every(id => placed.has(id)));
     if (!step) throw new Error('Plan dependencies contain a cycle or a missing step.');
-    const ancestors = new Set(step.dependsOn);
-    for (const id of step.dependsOn) for (const parent of predecessors.get(id)!) ancestors.add(parent);
-    for (const path of step.allowedPaths) {
-      const prior = writers.get(path);
-      if (prior && !ancestors.has(prior)) throw new Error('Declare an explicit dependency between ' + prior + ' and ' + step.externalId + ' for ' + path);
-      writers.set(path, step.externalId);
-    }
-    predecessors.set(step.externalId, ancestors);
+    placed.add(step.externalId);
     steps.push(step);
   }
+  const conflict = missingPlanDependency(steps);
+  if (conflict) throw new Error('Declare an explicit dependency between ' + conflict.prior + ' and ' + conflict.step + ' for ' + conflict.path);
   return {
     schema: PLAN_SCHEMA, executor: '24hours', externalId: raw.externalId, goal: raw.goal.trim(), baseSha,
     autoAdvanceOnMerge: raw.autoAdvanceOnMerge === true, steps,

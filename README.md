@@ -169,6 +169,8 @@ See [skills/24hours/SKILL.md](skills/24hours/SKILL.md) for the complete command 
 
 Open **Delivery → New order** to choose an outcome, exact files, required check, developer and independent reviewers. Choose **Import work** for an existing studio order or a dependency plan. The workbench shows the input revision, measured results, remaining risks and whether anything has actually merged.
 
+Choose **New plan** to split a pasted list into steps and set the files, checks, owner and dependencies for each. Confirmation creates only the first task. Automatic starts are off by default.
+
 [Read the integration guide](examples/studio/README.md) · [Open the order template](examples/studio/order.json) · [Plan template](examples/studio/plan.json) · [See the delivery overview](docs/assets/delivery/home-en.png)
 
 After building from source, run `node examples/studio/demo.mjs` for a disposable local exercise. Two scripted Node clients use real PTYs and Git. No model account or live project is required.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronRight, Pause, Play } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Pause, Play, Plus } from 'lucide-react';
 import type { DeliveryPlan, PlanReceipt } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
@@ -10,14 +10,21 @@ interface Props {
   plans: DeliveryPlan[];
   reveal?: { id: string };
   records?: boolean;
+  create?: () => void;
+  hasDraft?: boolean;
   refresh: () => void;
   openTask: (id: string) => void;
 }
 
-export function PlanPanel({ plans, ...props }: Props) {
+export function PlanPanel({ plans, create, hasDraft, ...props }: Props) {
   const { t } = useI18n();
   return <section className={panel} data-testid={props.records ? 'record-plans' : 'delivery-plans'}>
-    <h3 className={props.records ? 'sr-only' : heading}>{t('order.home.plans')}</h3>
+    <h3 className={props.records ? 'sr-only' : heading}>{t('order.home.plans')}
+      {create && <button type="button" className={soft + ' ml-auto -my-1'} onClick={create} data-testid="delivery-compose-plan" aria-haspopup="dialog">
+        <Plus className="size-3.5" aria-hidden />{t(hasDraft ? 'plan.edit.resume' : 'plan.edit.new')}
+      </button>}
+    </h3>
+    {!plans.length && <p className={small + ' px-4 pb-4'}>{t('plan.edit.empty')}</p>}
     <div className="divide-y divide-[var(--border-subtle)]">
       {plans.map(plan => <Plan key={plan.externalId} plan={plan} {...props} />)}
     </div>

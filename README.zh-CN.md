@@ -169,6 +169,8 @@ pnpm install:skill
 
 在「交付概览」选择「新建委托」，填写目标、允许修改的文件、通过条件和工作区检查，确认开发与独立评审成员。「导入委托」接受工作室的单项委托或多步计划。回执会列出输入版本、实测结果、未覆盖风险和实际本地合并状态。
 
+选择「新建计划」可以把清单拆成步骤，逐步设置文件范围、检查、负责人和依赖。确认只会创建首个任务。自动推进默认关闭。
+
 [中文接入与恢复指南](examples/studio/README.zh-CN.md) · [委托模板](examples/studio/order.json) · [计划模板](examples/studio/plan.json) · [查看界面](docs/assets/delivery/home-zh.png)
 
 从源码构建后，运行 `node examples/studio/demo.mjs` 可以在临时 Git 仓库中演练一次退修、独立评审与本地合并。两个脚本通过真实终端交接，无需模型账号或用户项目。

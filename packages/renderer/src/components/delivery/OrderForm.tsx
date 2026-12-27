@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUpRight, Search } from 'lucide-react';
 import { validOrderPath, type PaneConfig, type ResourceReport, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -49,16 +49,16 @@ function FileScope({ ws, prefix, value, update, invalid }: {
   </div>;
 }
 
-export function OrderForm({ state, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error }: {
-  state: OrderFormState; workspace: WorkspaceConfig; headSha?: string; error?: TranslationKey; repositoryPrefix?: string;
+export function OrderForm({ state, workspace, headSha, repositoryPrefix, resources, goalRef, disabled, onClose, error, step, afterGoal }: {
+  step?: 'initial' | 'next'; afterGoal?: ReactNode; state: OrderFormState; workspace: WorkspaceConfig; headSha?: string; error?: TranslationKey; repositoryPrefix?: string;
   resources?: ResourceReport; goalRef: RefObject<HTMLTextAreaElement | null>; disabled: boolean; onClose: () => void;
 }) {
   const { t } = useI18n();
   const { form, setup, developers, reviewers, advisors, checks, update } = state;
   const ref = useRef<HTMLFieldSetElement>(null);
   const issueId = useId();
-  const target = !error ? '' : error === 'order.compose.invalidId' ? 'id' : error === 'order.compose.invalidFiles' ? 'paths' :
-    error === 'order.compose.selection' ? 'team' : !form.goal.trim() ? 'goal' : !form.paths.trim() ? 'paths' :
+  const target = !error ? '' : error === 'order.compose.invalidId' || error === 'plan.edit.duplicate' ? 'id' : error === 'order.compose.invalidFiles' ? 'paths' :
+    error === 'order.compose.selection' ? 'team' : !form.goal.trim() || error === 'order.compose.goalLength' ? 'goal' : !form.paths.trim() ? 'paths' :
       !form.description.trim() ? 'condition' : 'check';
   const attrs = (field: string) => target === field ? { 'aria-invalid': true, 'aria-describedby': issueId } : {};
   const message = (field: string) => error && target === field &&
@@ -106,13 +106,14 @@ export function OrderForm({ state, workspace, headSha, repositoryPrefix, resourc
           onClick={() => { onClose(); settings('squad'); }}>{t('order.compose.team')} <ArrowUpRight className="size-3" aria-hidden /></button>}
       </div>
     </div>}
-    {state.saved && state.dirty && <p role="status" className={small}>{t('order.compose.recover')}</p>}
+    {!step && state.saved && state.dirty && <p role="status" className={small}>{t('order.compose.recover')}</p>}
     <label className="flex flex-col gap-1.5">
-      <span>{t('order.compose.goal')}</span>
-      <textarea className={field + ' text-[0.8125rem] leading-relaxed'} rows={3} ref={goalRef} {...attrs('goal')} data-testid="compose-goal"
-        maxLength={1500} placeholder={t('order.compose.goalHint')} value={form.goal} onChange={e => update({ goal: e.target.value })} />
+      <span>{t(step ? 'plan.edit.stepGoal' : 'order.compose.goal')}</span>
+      <textarea className={field + ' text-[0.8125rem] leading-relaxed'} rows={step ? 2 : 3} ref={goalRef} {...attrs('goal')} data-testid="compose-goal"
+        maxLength={step === 'initial' ? undefined : 1500} placeholder={t(step === 'initial' ? 'plan.edit.stepHint' : 'order.compose.goalHint')} value={form.goal} onChange={e => update({ goal: e.target.value })} />
     </label>
     {message('goal')}
+    {afterGoal}
     <FileScope invalid={target === 'paths' ? issueId : undefined} ws={workspace} prefix={repositoryPrefix} value={form.paths} update={paths => update({ paths })} />
     {message('paths')}
     <div className="space-y-2.5 rounded-lg border border-[var(--border-default)] p-3">
@@ -154,13 +155,13 @@ export function OrderForm({ state, workspace, headSha, repositoryPrefix, resourc
     {message('team')}
     <p className={small}>{t('order.compose.chosen')}</p>
     <label className="flex flex-col gap-1.5">
-      <span>{t('order.compose.id')}</span>
+      <span>{t(step ? 'plan.edit.stepId' : 'order.compose.id')}</span>
       <input {...attrs('id')} data-testid="compose-external-id" className={field + ' font-mono-code'} maxLength={120} value={form.externalId}
         spellCheck={false} onChange={e => update({ externalId: e.target.value })} />
     </label>
     {message('id')}
-    <p className={small}>{workspace.defaultBranch} · <code>{form.baseSha ?? headSha}</code></p>
-    {state.stale && <div className={amber} role="alert">{t('order.compose.stale')}
+    {!step && <p className={small}>{workspace.defaultBranch} · <code>{form.baseSha ?? headSha}</code></p>}
+    {!step && state.stale && <div className={amber} role="alert">{t('order.compose.stale')}
       {headSha && <button type="button" className={soft} onClick={() => update({ baseSha: headSha })}>
         {t('order.memory.newTarget', { sha: headSha.slice(0, 8) })}
       </button>}

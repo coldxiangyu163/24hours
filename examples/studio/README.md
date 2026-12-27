@@ -107,6 +107,12 @@ The receipt includes each protected file's Git blob, both observed numbers and t
 
 ## Split a goal into bounded steps
 
+Open **Delivery → New plan**, describe the overall goal and paste a list into the first step. Use **Split into steps** to create up to 30 editable steps. Choose the files, pass condition, required check and members for each. Adding another step carries over the previous team and check, leaving its scope and pass condition blank.
+
+Set prerequisites by selecting earlier steps. Shared files need a direct or transitive dependency. Renaming a business ID keeps these links intact. Copy the normalized JSON from the preview if needed. Confirmation creates only the first task.
+
+The plan draft and single-order draft are separate in each window. Reopening the editor clears the automatic-start checkbox. If a confirmation is interrupted, open the pending item in Delivery to check the original document without resubmitting it.
+
 Use [plan.json](./plan.json) to specify the goal, starting revision, prerequisites and acceptance criteria. Each step owns one work order. A lead or Advisor can run the read-only check. The studio authorizes intake. The default is manual advancement.
 
 ```sh

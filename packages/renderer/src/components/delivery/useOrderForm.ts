@@ -9,7 +9,7 @@ import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDra
 import { nextClientRequestId } from '../../utils/clientRequestId';
 
 type Member = Pick<PaneConfig, 'id' | 'adapterId'>;
-type Fields = {
+export type OrderFields = {
   externalId: string;
   goal: string;
   paths: string;
@@ -26,8 +26,7 @@ export const same = (a: Member, b?: Member) => a.id === b?.id && a.adapterId ===
 const member = (v: unknown) => isRecord(v) && validOrderId(v.id) && validOrderId(v.adapterId)
   ? { id: v.id, adapterId: v.adapterId } : undefined;
 
-function restore(key: string | null): Fields | undefined {
-  const raw = readWindowDraft(key);
+export function restoreOrderFields(raw: unknown): OrderFields | undefined {
   if (!isRecord(raw) || typeof raw.externalId !== 'string' || typeof raw.goal !== 'string' ||
       typeof raw.paths !== 'string' || typeof raw.checkId !== 'string' || typeof raw.description !== 'string' ||
       !Array.isArray(raw.reviewers) || raw.baseSha !== undefined && !fullOrderSha(raw.baseSha)) return;
@@ -38,8 +37,7 @@ function restore(key: string | null): Fields | undefined {
   };
 }
 
-export function useOrderForm(ws: WorkspaceConfig, head: string | undefined, onChange: () => void) {
-  const key = useAppStore(s => draftKey(s, 'order-form', ws.id));
+export function orderFieldModel(ws: WorkspaceConfig, head: string | undefined) {
   const team = ws.panes.filter(canReceiveTaskPrompt);
   const developers = team.filter(p => p.role === 'dev' && p.permissionScope !== 'read-only');
   const reviewers = team.filter(p => p.role === 'review');
@@ -55,27 +53,17 @@ export function useOrderForm(ws: WorkspaceConfig, head: string | undefined, onCh
     checks: !checks.length || new Set(ws.verifyCommands.map(c => c.id)).size !== ws.verifyCommands.length,
     team: !validTeam, advisor: synthesis && !advisors.length,
   };
-  const [saved] = useState(() => restore(key));
-  const blank = (): Fields => ({
+  const blank = (): OrderFields => ({
     externalId: nextClientRequestId('order'), goal: '', paths: '', description: '', baseSha: head,
     developer: developers.length === 1 ? memberRef(developers[0]!) : undefined,
     reviewers: requireAll || reviewers.length === 1 ? reviewers.map(memberRef) : [],
     advisor: synthesis && advisors.length === 1 ? memberRef(advisors[0]!) : undefined,
     checkId: checks.length === 1 ? checks[0]!.id : '',
   });
-  const [form, setForm] = useState<Fields>(() => saved ?? blank());
-  const [dirty, setDirty] = useState(!!saved);
-  const draft = useWindowDraft(key, dirty ? form : null);
-  const update = (value: Partial<Fields>) => {
-    onChange();
-    setForm(previous => ({ ...previous, baseSha: previous.baseSha ?? head, ...value }));
-    setDirty(true);
-  };
-  const reset = () => { draft.clear(); setDirty(false); setForm(blank()); };
-  const stale = !!form.baseSha && form.baseSha !== head;
-  const validate = (): WorkOrder | TranslationKey => {
+  const validateFields = (form: OrderFields): WorkOrder | TranslationKey => {
     if (Object.values(setup).some(Boolean)) return 'order.intake.config';
-    if (stale) return 'order.compose.stale';
+    if (form.baseSha && form.baseSha !== head) return 'order.compose.stale';
+    if (form.goal.length > 1500) return 'order.compose.goalLength';
     if (!form.goal.trim() || !form.description.trim() || !form.paths.trim() || !checks.some(c => c.id === form.checkId)) {
       return 'order.compose.missingInput';
     }
@@ -92,8 +80,26 @@ export function useOrderForm(ws: WorkspaceConfig, head: string | undefined, onCh
       acceptance: [{ id: 'result', checkId: form.checkId, description: form.description }],
     });
   };
-  return { key, saved, form, dirty, draft, update, reset, stale, validate, setup, developers, reviewers, advisors, checks,
+  return { blank, validateFields, setup, developers, reviewers, advisors, checks,
     synthesis, requireAll, ready: !Object.values(setup).some(Boolean) };
 }
 
-export type OrderFormState = ReturnType<typeof useOrderForm>;
+export function useOrderForm(ws: WorkspaceConfig, head: string | undefined, onChange: () => void) {
+  const key = useAppStore(s => draftKey(s, 'order-form', ws.id));
+  const model = orderFieldModel(ws, head);
+  const { blank, validateFields } = model;
+  const [saved, setSaved] = useState(() => restoreOrderFields(readWindowDraft(key)));
+  const [form, setForm] = useState<OrderFields>(() => saved ?? blank());
+  const [dirty, setDirty] = useState(!!saved);
+  const draft = useWindowDraft(key, dirty ? form : null);
+  const update = (value: Partial<OrderFields>) => {
+    onChange();
+    setForm(previous => ({ ...previous, baseSha: previous.baseSha ?? head, ...value }));
+    setDirty(true);
+  };
+  const reset = () => { draft.clear(); setSaved(undefined); setDirty(false); setForm(blank()); };
+  const stale = !!form.baseSha && form.baseSha !== head;
+  return { ...model, key, saved, form, dirty, draft, update, reset, stale, validate: () => validateFields(form) };
+}
+
+export type OrderFormState = Omit<ReturnType<typeof useOrderForm>, 'key' | 'validate' | 'reset'>;

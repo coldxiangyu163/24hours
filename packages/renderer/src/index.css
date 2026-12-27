@@ -1274,9 +1274,6 @@ body,
 
 /* Keep the file list and confirmation controls usable with enlarged text in landscape. */
 @media (max-height: 440px) {
-  .delivery-intake {
-    max-height: calc(100dvh - 2.5rem);
-  }
 
   .delivery-intake > header,
   .delivery-intake > footer {

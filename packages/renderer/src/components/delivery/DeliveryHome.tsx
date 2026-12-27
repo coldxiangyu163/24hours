@@ -43,12 +43,16 @@ interface Props { workspace: WorkspaceConfig; onOpenDigest: () => void; onOpenIn
 export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const { locale, t } = useI18n();
   const orderDraftKey = useAppStore(s => draftKey(s, 'order-form', workspace.id));
+  const planDraftKey = useAppStore(s => draftKey(s, 'plan-form', workspace.id));
+  const intakeScope = useAppStore(s => draftKey(s, 'intake-pending', workspace.id));
   const draftKeys = useWindowDraftKeys();
+  const pendingIntakes = (['form', 'plan', 'json'] as const).filter(mode =>
+    intakeScope && draftKeys.has(intakeScope + '/' + mode));
   const startLabel = t(orderDraftKey && draftKeys.has(orderDraftKey) ? 'order.compose.draft' : 'order.compose.new');
   const startupKey = useAppStore(s => deliveryStartKey(s, workspace.id));
   const [pinned, setPinned] = useState(() => readStorage(startupKey) === '1');
   const [prefError, setPrefError] = useState(false);
-  const [intake, setIntake] = useState<'form' | 'json'>();
+  const [intake, setIntake] = useState<'form' | 'plan' | 'json'>();
   const [revealPlan, setRevealPlan] = useState<{ id: string }>();
   const [hours, setHours] = useState<24 | 168>(24);
   const [browse, setBrowse] = useState<'orders' | 'plans'>();
@@ -114,6 +118,15 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const revisit = data?.memory?.notes.filter(note => note.state !== 'current').length ?? 0;
   const signals = data?.patrolSignals ?? [];
   const decisions = [
+    ...pendingIntakes.map(mode => <button type="button" key={'pending-' + mode} className={row}
+      data-testid={'delivery-reconcile-' + mode} onClick={() => setIntake(mode)} aria-haspopup="dialog">
+      <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+      <span className="min-w-0 flex-1 space-y-1">
+        <span className="block text-[0.8125rem] font-medium">{t(`order.intake.pending.${mode}`)}</span>
+        <span className={small + ' block'}>{t('order.intake.readOnly')}</span>
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+    </button>),
     ...issues.map(showOrder),
     ...planIssues.map(plan => <button type="button" key={'plan-' + plan.externalId} className={row}
       data-testid={'delivery-decision-plan-' + plan.externalId} onClick={() => setRevealPlan({ id: plan.externalId })}>
@@ -339,8 +352,8 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
               {data.memory && <MemoryPanel memory={data.memory} failures={data.recentFailures} refresh={refresh} openTask={openTask} />}
             </div>
             <div className="min-w-0 space-y-4">
-              {data.plans.length > 0 && <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh}
-                reveal={revealPlan} openTask={openTask} />}
+              <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh} create={() => setIntake('plan')}
+                hasDraft={!!planDraftKey && draftKeys.has(planDraftKey)} reveal={revealPlan} openTask={openTask} />
               <TeamPanel report={data.resources} refresh={refresh} />
               <section className={panel}>
                 <h3 className={heading}>{t('order.home.patrols')}</h3>
