@@ -5,6 +5,7 @@ import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
+import { OrderDecisionForm } from './OrderDecisionForm';
 import { useOrderReceipt } from './useOrderReceipt';
 
 const button = 'focus-ring inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-55 pointer-coarse:min-h-10';
@@ -242,6 +243,13 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
           </div>}
         </div>
       </details>
+      {!!receipt.decisions?.length && <section className="space-y-2 py-3">
+        <h4 className="font-medium text-[var(--text-primary)]">{t('order.decision.title')}</h4>
+        {receipt.decisions.map(d => <div key={d.requestId}>
+          <p className={caption}>{t(`order.decision.${d.decision}`)} · <code title={d.expectedHeadSha}>{d.expectedHeadSha.slice(0, 8)}</code></p>
+          <p>{d.reason}</p>
+        </div>)}
+      </section>}
       {!!receipt.history.length && <details className="group/attempts">
         <summary className={details}>
           <ChevronRight aria-hidden className="size-3.5 shrink-0 group-open/attempts:rotate-90" />{t('order.previous')}
@@ -319,6 +327,7 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onP
             <p className={amber}>{t('order.actual')} <code title={receipt.currentHeadSha}>{receipt.currentHeadSha.slice(0, 8)}</code></p>}
           {!!receipt.scopeViolations?.length && <p className={amber}>{t('order.scope')} · {receipt.scopeViolations.join(', ')}</p>}
           {!waiting && <p data-testid="order-next">{orderNext(t, receipt)}</p>}
+          <OrderDecisionForm receipt={receipt} panes={panes} state={state} key={'decision-' + receipt.attemptId} />
           <OrderActions key={receipt.attemptId} state={state} receipt={receipt} panes={panes} onChanges={onChanges} onFeedback={onFeedback}
             onPane={receipt.waitingFor && visiblePaneLinks.includes(receipt.waitingFor.paneId) ? undefined : onPane} />
         </div>

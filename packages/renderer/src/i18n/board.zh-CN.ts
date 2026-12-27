@@ -351,7 +351,7 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.audit.review_replacement': '评审补发',
   'order.audit.no_progress': '拦截无变化提交',
   'order.audit.merged': '本地合并',
-  'order.audit.actor': '合并确认',
+  'order.audit.actor': '已记录决定',
   'order.audit.proof': '已合并版本核对',
   'order.audit.coordination': '协调操作',
   'order.audit.transport': '派发核对',
@@ -408,6 +408,19 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.wait.title': '等待启动',
   'order.wait.inspect': '核对终端',
   'order.next.start_recipient': '请启动接收任务的终端。',
+
+  'order.decision.title': '人工决定',
+  'order.decision.authorize_once': '再授权一轮',
+  'order.decision.archive': '结束并归档',
+  'order.decision.confirmExtra': '授权并派发',
+  'order.decision.confirmEnd': '确认归档',
+  'order.decision.hintExtra': '仅为本单增加一次尝试。文件范围、检查、独立评审和合并权限保持不变。',
+  'order.decision.hintEnd': '保留工作树和证据，归档这份委托，不批准也不合并。依赖它的步骤仍会暂停。',
+  'order.decision.reason': '决定理由',
+  'order.decision.ack': '我已核对候选版本和剩余风险。',
+  'order.audit.manual_repair': '人工追加轮次',
+  'order.audit.manual_archive': '人工结束委托',
+  'order.blocker.ORDER_NOTE_PENDING': '当前开发成员还有未完成的说明，请先核对投递状态再改派或归档。',
 
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',

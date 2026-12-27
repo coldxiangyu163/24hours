@@ -129,7 +129,9 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     }
   };
   const latest = view.receipt;
-  const matched = latest && interrupted && (interrupted.action === 'retry'
+  const matched = latest && interrupted && (interrupted.action === 'resolve'
+    ? latest.decisions?.some(d => d.requestId === interrupted.requestId)
+    : interrupted.action === 'retry'
     ? latest.attemptId !== interrupted.attemptId && latest.history.at(-1)?.attemptId === interrupted.attemptId &&
       latest.history.at(-1)?.reason === interrupted.reason && latest.owner.paneId === interrupted.developerPaneId
     : latest.attemptId === interrupted.attemptId && (interrupted.action === 'start' ? !!latest.delivery.id :

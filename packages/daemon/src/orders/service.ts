@@ -1,8 +1,9 @@
 import {
   canReceiveTaskPrompt, fullOrderSha, isRecord, onlyKeys, parseWorkOrder, validOrderId, validOrderText,
-  type OrderCompletion, type OrderMember, type OrderReceipt, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
+  type OrderCompletion, type OrderDecision, type OrderMember, type OrderReceipt, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
+import { TASK_COMPLETION_ALERT_KINDS } from '../taskAlerts.js';
 import { newId } from '../execUtil.js';
 import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
@@ -45,6 +46,18 @@ function receiptAction(input: Record<string, unknown>): OrderCompletion | OrderR
     return invalid('Completion requires an explicit risks array. Review requires a decision.');
   }
   return { ...fields, risks: input.risks };
+}
+
+function humanDecision(raw: Record<string, unknown>): OrderDecision {
+  if (!onlyKeys(raw, ['requestId', 'attemptId', 'expectedHeadSha', 'decision', 'reason', 'confirmHumanApproval', 'developerPaneId']) ||
+      raw.confirmHumanApproval !== true || !validOrderId(raw.requestId) || !validOrderId(raw.attemptId) ||
+      !fullOrderSha(raw.expectedHeadSha) || !validOrderText(raw.reason, 1000) ||
+      (raw.decision !== 'authorize_once' && raw.decision !== 'archive') ||
+      (raw.developerPaneId !== undefined && (raw.decision === 'archive' || !validOrderId(raw.developerPaneId)))) {
+    return invalid('Confirm a specific one-time decision, reason, attempt and checkout revision.');
+  }
+  return { requestId: raw.requestId, attemptId: raw.attemptId, expectedHeadSha: raw.expectedHeadSha,
+    decision: raw.decision, reason: raw.reason.trim(), developerPaneId: raw.developerPaneId };
 }
 
 export class WorkOrderService {
@@ -162,6 +175,13 @@ export class WorkOrderService {
     await this.ctx.orchestrator.runTaskExclusive(ws.id, initial.taskId, async task => {
       const order = this.find(ws.id, id);
       const current = order.current;
+      const decision = action === 'resolve' ? humanDecision(raw) : undefined;
+      const saved = decision && order.decisions?.find(item => item.requestId === decision.requestId);
+      if (decision && saved) {
+        if (saved.attemptId === decision.attemptId && saved.expectedHeadSha === decision.expectedHeadSha &&
+            saved.reason === decision.reason && saved.decision === decision.decision && saved.developerPaneId === decision.developerPaneId) return;
+        conflict('ORDER_DECISION_CONFLICT', 'This request ID already records another decision.');
+      }
       if (current.id !== raw.attemptId) {
         if (action === 'retry' && order.history.at(-1)?.attemptId === raw.attemptId &&
             order.history.at(-1)?.reason === raw.reason && (!raw.developerPaneId || current.owner.paneId === raw.developerPaneId)) return;
@@ -197,6 +217,10 @@ export class WorkOrderService {
         await this.requestReview(live, order, failed.member);
         return;
       }
+      if (decision) return this.retry(live, order, task, {
+        attemptId: decision.attemptId, expectedHeadSha: decision.expectedHeadSha,
+        reason: decision.reason, developerPaneId: decision.developerPaneId,
+      }, decision);
       if (action === 'retry') return this.retry(live, order, task, raw);
       if (!actor) throw new DaemonHttpError(403, 'ORDER_ACTOR_REQUIRED', 'A managed pane must report its own work.');
       if (action === 'review') {
@@ -475,17 +499,17 @@ export class WorkOrderService {
     this.save(order);
   }
 
-  private async retry(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: Record<string, unknown>) {
+  private async retry(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: Record<string, unknown>, decision?: OrderDecision) {
     if (!onlyKeys(data, ['attemptId', 'reason', 'developerPaneId', 'expectedHeadSha']) ||
         (data.expectedHeadSha !== undefined && !fullOrderSha(data.expectedHeadSha)) || !validOrderText(data.reason, 1000) ||
         (data.developerPaneId !== undefined && !validOrderId(data.developerPaneId))) {
       return invalid('Give a reason and optionally select a developer pane.');
     }
     const { current, history } = order;
-    if (history.length + 1 >= order.maxAttempts) conflict('ORDER_LIMIT', 'The attempt limit requires a human decision.');
+    if (!decision && history.length + 1 >= order.maxAttempts) conflict('ORDER_LIMIT', 'The attempt limit requires a human decision.');
     const owner = member(ws, data.developerPaneId ?? current.owner.paneId, 'dev');
     const receipt = await this.receipt(ws, order.contract.externalId);
-    if (!receipt.actions.includes('retry')) {
+    if (decision ? !receipt.humanActions?.includes(decision.decision) : !receipt.actions.includes('retry')) {
       conflict('ORDER_REPLAY_UNSAFE', 'Do not repeat an active, accepted or unconfirmed operation.');
     }
     const moved = receipt.candidateSha && receipt.candidateSha !== receipt.currentHeadSha;
@@ -503,7 +527,23 @@ export class WorkOrderService {
       }
     }
     const latest = this.ctx.store.getTask(task.id);
-    if (latest?.updatedAt !== task.updatedAt || !this.available(ws, order)) conflict('ORDER_BUSY', 'Check the existing work first.');
+    if (latest?.updatedAt !== task.updatedAt || this.ctx.store.pendingOrderNote(task.id) ||
+        (decision?.decision !== 'archive' && !this.available(ws, order))) conflict('ORDER_BUSY', 'Check the existing work first.');
+    if (decision) {
+      (order.decisions ??= []).push({ ...decision, at: new Date().toISOString() });
+      if (decision.decision === 'archive') {
+        const saved = this.ctx.store.updateTaskWith(ws.id, task.id, { archived: true }, 'human', (_, archived) => {
+          this.ctx.store.saveOrder(order, { event: 'manual_archive', headSha: decision.expectedHeadSha });
+          return { archived, alerts: this.ctx.store.acknowledgeAlertsByTask(ws.id, task.id, TASK_COMPLETION_ALERT_KINDS) };
+        });
+        if (!saved) conflict('ORDER_CHANGED', 'The work order was removed.');
+        this.ctx.ptyManager.clearActiveTaskForTaskId(ws.id, task.id);
+        for (const alert of saved.alerts) this.ctx.wsHub.broadcastAlertUpdated(ws.id, alert);
+        this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', saved.archived);
+        return;
+      }
+      order.maxAttempts++;
+    }
     history.push({
       attemptId: current.id, attempt: history.length + 1, owner: current.owner.paneId,
       headSha: current.submission?.headSha, reason: data.reason.trim(),
@@ -521,12 +561,16 @@ export class WorkOrderService {
     const updated = this.ctx.store.updateTaskWith(ws.id, task.id, {
       status: 'inbox', assignedPaneId: null, verifiedSha: null, reviewedSha: null,
       lastVerifyResult: null, lastReviewVerdict: null, reviewVerdicts: [],
-    }, 'orders', (_, next) => {
-      this.ctx.store.saveOrder(order, { event: 'repair', headSha: current.submission?.headSha });
-      return next;
+      ...(decision ? { maxReviewRounds: order.maxAttempts, metadata: {
+        ...task.metadata, escalatedToAdvisor: false, needsHumanReview: false, reviewCapExceeded: false,
+      } } : {}),
+    }, decision ? 'human' : 'orders', (_, next) => {
+      this.ctx.store.saveOrder(order, { event: decision ? 'manual_repair' : 'repair', headSha: current.submission?.headSha });
+      return { next, alerts: this.ctx.store.acknowledgeAlertsByTask(ws.id, task.id, TASK_COMPLETION_ALERT_KINDS) };
     });
     if (!updated) conflict('ORDER_CHANGED', 'Check the existing work first.');
-    this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', updated);
+    for (const alert of updated.alerts) this.ctx.wsHub.broadcastAlertUpdated(ws.id, alert);
+    this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', updated.next);
     await this.dispatch(ws, order);
   }
 }

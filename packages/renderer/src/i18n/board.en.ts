@@ -349,7 +349,7 @@ export const BOARD_EN = {
   'order.audit.review_replacement': 'Review replacements',
   'order.audit.no_progress': 'Unchanged submissions held',
   'order.audit.merged': 'Local merges',
-  'order.audit.actor': 'Merge confirmations',
+  'order.audit.actor': 'Recorded decisions',
   'order.audit.proof': 'Merged candidate evidence',
   'order.audit.coordination': 'Coordination',
   'order.audit.transport': 'Assignment checks',
@@ -406,6 +406,19 @@ export const BOARD_EN = {
   'order.wait.title': 'Waiting for startup',
   'order.wait.inspect': 'Check terminal',
   'order.next.start_recipient': 'Start the stopped recipient to continue.',
+
+  'order.decision.title': 'Owner decision',
+  'order.decision.authorize_once': 'Allow one extra attempt',
+  'order.decision.archive': 'End and archive',
+  'order.decision.confirmExtra': 'Authorize and assign',
+  'order.decision.confirmEnd': 'Confirm archive',
+  'order.decision.hintExtra': 'This adds one attempt to this order only. Scope, checks, reviews and merge authority remain unchanged.',
+  'order.decision.hintEnd': 'Keep the checkout and evidence. The order will be archived without approval or merge. Dependent work stays blocked.',
+  'order.decision.reason': 'Reason for this decision',
+  'order.decision.ack': 'I checked the candidate and remaining risks.',
+  'order.audit.manual_repair': 'Extra attempts authorized',
+  'order.audit.manual_archive': 'Ended by owner',
+  'order.blocker.ORDER_NOTE_PENDING': 'Check the outstanding message to the current developer before reassigning or archiving.',
 
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',

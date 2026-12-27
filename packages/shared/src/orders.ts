@@ -100,11 +100,22 @@ export interface OrderVote {
 export type OrderStatus = 'waiting' | 'dispatched' | 'received' | 'submitted' | 'checking' |
   'review' | 'rework' | 'blocked' | 'unknown' | 'accepted' | 'merged' | 'retired';
 
+export interface OrderDecision {
+  requestId: string;
+  attemptId: string;
+  decision: 'authorize_once' | 'archive';
+  expectedHeadSha: string;
+  reason: string;
+  developerPaneId?: string;
+}
+
 export interface OrderReceipt {
   schema: typeof RECEIPT_SCHEMA;
   revision: number;
   observedAt: string;
   actions: ('start' | 'retry')[];
+  humanActions?: OrderDecision['decision'][];
+  decisions?: (OrderDecision & { at: string })[];
   waitingFor?: {
     paneId: string;
     name: string;

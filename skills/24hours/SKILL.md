@@ -56,6 +56,8 @@ Only external intake may set a profile with `24h resources profile <pane-id> --f
 
 ## Unattended recovery
 
+When the receipt offers `humanActions`, stop automatic coordination and surface the evidence in Delivery. Only a person may authorize one additional bounded attempt or archive the order with a reason on the inspected checkout. Never simulate human approval. Check `decisions` and the audit after an interruption. A human exception does not change the workspace default, skip checks, bypass a reviewer or authorize a merge.
+
 `24h delivery --since 168 --json` reads the local audit for the last seven days. Use 24 for one day. `partialWindow` flags a period that began before tracking or workspace creation. Counts cover recorded work orders, including assignment write starts, explicit receipt, submissions, repairs, review replacements, held no-progress candidates and local merges. Coordinator actions may come from a human or an external studio. A repeated transport start is a possible duplicate, not proof of a second model execution. Compare each submitted, verified and reviewed SHA with the candidate rather than a squash or merge commit. Missing evidence remains unknown. Totals cover the window while `entries` returns the latest 80 facts. These observations do not measure uptime or certify seven days of hands-off operation.
 
 - A repair with an unchanged Git tree is held, including an empty commit on top of a rejected change. Inspect `repeatedCandidate` and address the underlying failure before submitting new content in the same attempt. Do not open another assignment or consume another review round to work around the hold.

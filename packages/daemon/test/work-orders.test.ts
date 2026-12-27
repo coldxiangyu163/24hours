@@ -820,3 +820,67 @@ it('keeps paths relative to the actual repository and refuses a read-only develo
   expect((await f.intake({ ...f.order, baseSha: git(f.repo, 'rev-parse', 'HEAD') })).status).toBe(400);
   expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
 });
+
+describe('explicit owner decisions at the order limit', () => {
+  async function limit() {
+    const f = await setup();
+    f.store.updateWorkspace(f.ws.id, { maxReviewRounds: 1 });
+    const receipt = (await f.intake()).data;
+    const checkout = await f.receive(receipt);
+    const headSha = commit(checkout, 'fixed');
+    const { attemptId } = receipt;
+    const submitted = (await f.action('submit', { attemptId, headSha, risks: [], summary: 'Candidate' }, f.first)).data;
+    f.deliver(submitted.reviewers[0]!.delivery.id);
+    const held = (await f.action('review', { attemptId, headSha, decision: 'changes_requested', summary: 'Incomplete' }, f.reviewer)).data;
+    expect(held).toMatchObject({ accepted: false, status: 'blocked', next: 'decide_rework', actions: [], humanActions: ['authorize_once', 'archive'] });
+    const request = { attemptId, requestId: 'human_1', expectedHeadSha: headSha, reason: 'One bounded fix', confirmHumanApproval: true };
+    return { ...f, receipt, checkout, headSha, request };
+  }
+
+  it('permits one inspected, explicitly authorized extra attempt with the same mandatory gates', async () => {
+    const f = await limit();
+    const decision = { ...f.request, decision: 'authorize_once', developerPaneId: f.second };
+    expect((await f.action('retry', { attemptId: f.request.attemptId, reason: 'skip' })).data.error?.code).toBe('ORDER_LIMIT');
+    expect((await f.action('resolve', decision, f.first)).status).toBe(403);
+    expect((await f.action('resolve', { ...decision, confirmHumanApproval: false })).status).toBe(400);
+    expect((await f.action('resolve', { ...decision, expectedHeadSha: f.order.baseSha })).status).toBe(409);
+    const results = await Promise.all([f.action('resolve', decision), f.action('resolve', decision)]);
+    expect(results.map(r => r.status)).toEqual([200, 200]);
+    expect(results[0]!.data.attemptId).toBe(results[1]!.data.attemptId);
+    const next = results[0]!.data;
+    expect(next).toMatchObject({ accepted: false, attempt: 2, maxAttempts: 2, owner: { paneId: f.second },
+      decisions: [{ decision: 'authorize_once', expectedHeadSha: f.headSha, reason: 'One bounded fix' }] });
+    expect(f.store.getWorkspace(f.ws.id)?.maxReviewRounds).toBe(1);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.manual_repair).toBe(1);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: next.taskId })).toBe(3);
+    expect((await f.action('resolve', { ...decision, reason: 'Changed' })).status).toBe(409);
+    await f.receive(next);
+    const headSha = commit(f.checkout, 'fixed with coverage');
+    const submitted = (await f.action('submit', { attemptId: next.attemptId, headSha, risks: [], summary: 'Repaired' }, f.second)).data;
+    expect(submitted).toMatchObject({ accepted: false, status: 'review', verification: { passed: true }, reviewers: [{ delivery: { status: 'queued' } }] });
+    f.deliver(submitted.reviewers[0]!.delivery.id);
+    const rejected = await f.action('review', { attemptId: next.attemptId, headSha, decision: 'changes_requested', summary: 'Still incomplete' }, f.reviewer);
+    expect(rejected.data.humanActions).toEqual(['archive']);
+    expect((await f.action('resolve', { ...decision, attemptId: next.attemptId, expectedHeadSha: headSha, requestId: 'extra' })).status).toBe(409);
+    expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(f.order.baseSha);
+  });
+
+  it('keeps unconsumed human notes and the checkout intact, archiving only on an explicit decision', async () => {
+    const f = await limit();
+    const decision = { ...f.request, decision: 'archive' };
+    const note = await f.daemon.orchestrator.sendToPane(f.ws.id, f.first, {
+      kind: 'human_note', taskId: f.receipt.taskId, queueIfStopped: true, text: 'Extra context still queued',
+    });
+    expect(note.deliveryStatus).toBe('queued');
+    expect((await f.show()).humanActions).toEqual([]);
+    expect((await f.action('resolve', decision)).status).toBe(409);
+    f.daemon.ptyManager.withdrawQueuedHandoff(f.ws.id, f.first, note.id);
+    const archived = await f.action('resolve', decision);
+    expect(archived.data).toMatchObject({ status: 'retired', accepted: false, merged: false, actions: [], decisions: [{ decision: 'archive' }] });
+    expect((await f.action('resolve', decision)).status).toBe(200);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.manual_archive).toBe(1);
+    expect(f.store.getTask(f.receipt.taskId)?.archived).toBe(true);
+    expect(git(f.checkout, 'rev-parse', 'HEAD')).toBe(f.headSha);
+    expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(f.order.baseSha);
+  });
+});

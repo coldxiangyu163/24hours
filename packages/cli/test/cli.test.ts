@@ -4830,6 +4830,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     taskNumber: 12, attempt: 1, maxAttempts: 2, accepted: false, merged: false, delivery: { status: 'delivered' },
     plan: { externalId: 'release', goal: 'Release', dependsOn: ['studio.start'] },
     synthesis: { member: { name: 'Lead', paneId: 'advisor' }, delivery: { status: 'not_sent' } },
+    humanActions: ['authorize_once', 'archive'],
     waitingFor: { name: 'Dev', paneId: 'dev', role: 'dev', reason: 'interrupted' },
     measurements: [{ metric: { key: 'errors', unit: 'titles', comparison: 'at_most', target: 0 }, baseline: 4, candidate: 0, outcome: 'passed' }],
     status: 'dispatched', acceptance: [{ ...input.acceptance[0], outcome: 'unknown' }], reviewers: [], requirements: [],
@@ -4856,6 +4857,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect(calls[0]).toEqual({ path: '/api/workspaces/ws/orders', method: 'POST', body: input });
     const text = (await run('show', externalId)).output;
     expect(text).toContain('Delivery: delivered  Received: unconfirmed');
+    expect(text).toContain('Human decision required in Delivery: authorize_once, archive');
     expect(text).toContain('Check terminal: Dev (dev) · interrupted');
     expect(text).toContain('Advisor synthesis: Lead not_sent');
     expect(text).toContain('Plan: release  Release  after studio.start');
@@ -5019,6 +5021,7 @@ it('reads seven-day evidence without treating a partial window as unattended ope
   });
   expect(await run('--since', '168')).toBe(0);
   expect(output[0]).toContain('partial window');
+  expect(output[0]).toContain('Owner decisions: 0 extra attempts');
   expect(output[0]).toContain('1 matched');
   expect(output[0]).toContain('do not establish continuous uptime');
   expect(await run('--json')).toBe(0);

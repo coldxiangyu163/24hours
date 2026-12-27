@@ -46,6 +46,7 @@ export interface OrderRecord {
   maxAttempts: number;
   current: OrderAttempt;
   history: OrderReceipt['history'];
+  decisions?: OrderReceipt['decisions'];
 }
 
 export type OrderSeed = Omit<OrderRecord, 'revision' | 'taskId' | 'taskNumber' | 'history'>;

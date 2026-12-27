@@ -11,6 +11,7 @@ import {
   type ResourceProfile,
   type ResourceUpdate,
   type OrderRetry,
+  type OrderDecision,
   MAX_ATTACHMENT_UPLOAD_BYTES,
   isPatrolDryRunResponse,
   feedbackIdForRequest,
@@ -779,6 +780,7 @@ export class DaemonApiClient {
   manageOrder(workspaceId: string, externalId: string, request:
     | { action: 'start'; attemptId: string }
     | { action: 'retry-review'; attemptId: string; handoffId: string }
+    | ({ action: 'resolve'; confirmHumanApproval: true } & OrderDecision)
     | ({ action: 'retry' } & OrderRetry),
   ): Promise<OrderReceipt> {
     const { action, ...payload } = request;

@@ -984,6 +984,12 @@ export class DaemonStore {
     this.stmt('UPDATE work_plans SET paused = ? WHERE external_id = ?').run(+paused, id);
   }
 
+  pendingOrderNote(taskId: string) {
+    return !!this.stmt(`SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'human_note' AND
+      (write_pending = 1 OR delivery_status IN ('queued','writing','waiting_idle','waiting_draft_shield') OR
+      delivery_status = 'unconfirmed' AND delivery_checked_at IS NULL) LIMIT 1`).get(taskId);
+  }
+
   orderIdForTask(workspaceId: string, taskId: string): string | undefined {
     return this.stmt('SELECT external_id FROM work_orders WHERE workspace_id = ? AND task_id = ?')
       .get(workspaceId, taskId)?.external_id as string | undefined;

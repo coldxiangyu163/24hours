@@ -60,7 +60,8 @@ export async function readOrderReceipt(
   const merge = task?.mergedSha ? localMergeReceipt(task, store.getLatestTaskEvent(taskId, 'merged')) : undefined;
   const merged = Boolean(merge && candidate && merge.headSha === candidate && merge.targetBranch === targetBranch &&
     merge.targetBefore === contract.baseSha);
-  if (!task || task.workspaceId !== workspaceId) blockers.add('ORDER_RETIRED');
+  if (!task || task.workspaceId !== workspaceId ||
+      task.archived && record.decisions?.at(-1)?.decision === 'archive') blockers.add('ORDER_RETIRED');
   else if (task.mergedSha && !merged) blockers.add('MERGE_UNCONFIRMED');
   else if (!merged && store.pendingMerges(workspaceId, taskId).length) blockers.add('MERGE_FINALIZATION_PENDING');
   else if (!merged) {
@@ -83,6 +84,7 @@ export async function readOrderReceipt(
         synthesis?.delivery.status === 'not_sent' && independent.every(v => v.decision === 'approved')))) {
       blockers.add('REVIEW_DISPATCH_UNCONFIRMED');
     }
+    if (current.phase === 'rework' && store.pendingOrderNote(taskId)) blockers.add('ORDER_NOTE_PENDING');
     if (current.reason && (current.phase === 'rework' || current.phase === 'blocked')) blockers.add(current.reason);
     if (delivery.status !== 'delivered' && delivery.status !== 'not_sent') blockers.add('DELIVERY_' + delivery.status.toUpperCase());
     if (current.assignment && !current.receivedAt) blockers.add('ORDER_NOT_RECEIVED');
@@ -133,7 +135,8 @@ export async function readOrderReceipt(
     ...(task ? getTaskUserFeedback(task).filter(e => e.kind === 'requirement').map(e => e.resolution?.resolvedAt) : [])]
     .filter((timestamp): timestamp is string => !!timestamp).sort().at(-1) : undefined;
   const state = { delivery, reviewers, accepted, merged, blockers: [...blockers] };
-  const [status, next] = classify(record, state);
+  let [status, next] = classify(record, state);
+  const humanActions: NonNullable<OrderReceipt['humanActions']> = [];
   const actions: OrderReceipt['actions'] = [];
   if (status === 'waiting' && !blockers.size) actions.push('start');
   const safe = !merged && task && !task.archived && task.status !== 'done' &&
@@ -146,8 +149,14 @@ export async function readOrderReceipt(
     const declined = reviewers.some(v => v.decision && v.decision !== 'approved');
     const invalidated = current.phase === 'review' && (declined || blockers.has('ORDER_HEAD_CHANGED') ||
       reviewers.every(v => v.decision === 'approved') && blockers.has('UNRESOLVED_USER_REQUIREMENT'));
-    if (reviewsSettled && record.history.length + 1 < record.maxAttempts && (endedBeforeReceipt || current.phase === 'rework' || invalidated)) {
-      actions.push('retry');
+    if (reviewsSettled && !store.pendingOrderNote(taskId) && (endedBeforeReceipt || current.phase === 'rework' || invalidated)) {
+      if (record.history.length + 1 < record.maxAttempts) actions.push('retry');
+      else if (currentHeadSha) {
+        status = 'blocked';
+        next = 'decide_rework';
+        if (!record.decisions?.some(d => d.decision === 'authorize_once')) humanActions.push('authorize_once');
+        humanActions.push('archive');
+      }
     }
     if (!declined && current.phase === 'review' && current.verification?.passed && currentHeadSha === candidate &&
         !blockers.has('ORDER_OWNER_CHANGED') && !blockers.has('ORDER_CHECKS_REQUIRED')) {
@@ -158,6 +167,7 @@ export async function readOrderReceipt(
   }
   return {
     schema: RECEIPT_SCHEMA, revision: record.revision, observedAt: new Date().toISOString(), actions,
+    humanActions, decisions: record.decisions,
     externalId: contract.externalId, plan: record.plan, taskId, taskNumber: record.taskNumber, workspaceId,
     goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
     attempt: record.history.length + 1, maxAttempts: record.maxAttempts,

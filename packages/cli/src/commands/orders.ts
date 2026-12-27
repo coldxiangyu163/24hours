@@ -35,6 +35,8 @@ function summary(order: OrderReceipt) {
     ...(order.scopeViolations ?? []).map(path => 'Outside scope: ' + path),
     ...order.risks.map(r => 'Risk: ' + r),
     ...order.blockers.map(b => 'Blocked: ' + b),
+    ...(order.decisions ?? []).map(d => 'Owner decision: ' + d.decision + ' @ ' + d.expectedHeadSha + ' — ' + d.reason),
+    ...(order.humanActions?.length ? ['Human decision required in Delivery: ' + order.humanActions.join(', ')] : []),
     'Acceptance: ' + (order.accepted ? 'passed' : 'unconfirmed') +
       '  Local merge: ' + (order.merged ? order.mergeReceipt?.mergedSha ?? 'recorded' : 'unconfirmed'),
     'Next: ' + order.next,
@@ -125,6 +127,7 @@ export async function handleDeliveryCommand({ rest, options, globals, client, en
     'Tracking since ' + audit.trackingSince + (audit.partialWindow ? ' · partial window' : ''),
     'Intake ' + c.intake + ' · writes started ' + c.assignment_write + ' · acknowledged ' + c.received + ' · submitted ' + c.submission,
     'Coordinator actions: ' + c.repair + ' repairs · ' + c.review_replacement + ' review replacements',
+    'Owner decisions: ' + (c.manual_repair ?? 0) + ' extra attempts · ' + (c.manual_archive ?? 0) + ' archives',
     'Local merges: ' + audit.humanMerges + ' human · ' + audit.advisorMerges + ' Advisor',
     'Candidate evidence: ' + audit.matched + ' matched · ' + audit.mismatched + ' mismatched · ' + audit.unknownProof + ' unknown',
     'Repeated assignment writes: ' + audit.repeatedWrites + ' · uncertain writes: ' + audit.uncertainWrites +

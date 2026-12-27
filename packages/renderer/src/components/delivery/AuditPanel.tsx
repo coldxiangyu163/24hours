@@ -71,6 +71,8 @@ export function AuditPanel({ workspaceId, hours, observedAt }: Props) {
             <dl className="space-y-1">
               {counter('order.audit.human', current.humanMerges)}
               {counter('order.audit.advisor', current.advisorMerges)}
+              {counter('order.audit.manual_repair', current.counts.manual_repair ?? 0)}
+              {counter('order.audit.manual_archive', current.counts.manual_archive ?? 0)}
             </dl>
           </section>
           <section>
