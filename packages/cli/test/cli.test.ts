@@ -4997,3 +4997,29 @@ it('reads project memory separately from archived records without promoting deci
   expect(await run('approve')).toBe(2);
   expect(paths).toEqual(['GET /api/workspaces/ws/memory', 'GET /api/workspaces/ws/memory?archived=true']);
 });
+
+it('reads seven-day evidence without treating a partial window as unattended operation', async () => {
+  const paths: string[] = [], output: string[] = [];
+  const run = (...args: string[]) => runCli(['delivery', ...args], {
+    env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'studio' },
+    stdout: line => output.push(line), stderr: line => output.push(line),
+    fetchImpl: async (url, init) => {
+      const target = new URL(String(url));
+      paths.push(init?.method + ' ' + target.pathname + target.search);
+      return Response.json({
+        schema: '24hours.delivery-audit.v1', workspaceId: 'studio', sinceHours: Number(target.searchParams.get('hours')),
+        counts: { intake: 1, received: 1, submission: 1, repair: 0, review_replacement: 0, no_progress: 0, assignment_write: 1, merged: 1 },
+        partialWindow: true, repeatedWrites: 0, uncertainWrites: 0, matched: 1, mismatched: 0, unknownProof: 0, humanMerges: 1, advisorMerges: 0,
+      });
+    },
+  });
+  expect(await run('--since', '168')).toBe(0);
+  expect(output[0]).toContain('partial window');
+  expect(output[0]).toContain('1 matched');
+  expect(output[0]).toContain('do not establish continuous uptime');
+  expect(await run('--json')).toBe(0);
+  expect(JSON.parse(output[1]!).humanMerges).toBe(1);
+  expect(await run('--since', '10')).toBe(2);
+  expect(await run('--send')).toBe(2);
+  expect(paths).toEqual(['GET /api/workspaces/studio/delivery/audit?hours=168', 'GET /api/workspaces/studio/delivery/audit?hours=24']);
+});

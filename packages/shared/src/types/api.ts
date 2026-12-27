@@ -121,6 +121,7 @@ export const API_ROUTES = {
   note: (workspaceId: string, noteId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(noteId)}`,
   intake: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/delivery/intake`,
+  deliveryAudit: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/delivery/audit`,
   delivery: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/delivery`,
   resources: (workspaceId: string) => `/api/workspaces/${encodeURIComponent(workspaceId)}/resources`,
   resource: (workspaceId: string, paneId: string) =>

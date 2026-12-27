@@ -13,6 +13,7 @@ import { formatRelativeTime } from '../../utils/format';
 import { orderNext } from '../board/OrderPanel';
 import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
 import { TeamPanel } from './TeamPanel';
+import { AuditPanel } from './AuditPanel';
 import { IntakeDialog } from './IntakeDialog';
 import { MemoryPanel } from './MemoryPanel';
 import { PlanPanel } from './PlanPanel';
@@ -295,6 +296,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                 </h3>
                 {work.length ? <Rows>{work}</Rows> : <p className={small + ' px-4 pb-4'}>{t('order.home.emptyWork')}</p>}
               </section>
+              <AuditPanel workspaceId={workspace.id} hours={hours} observedAt={data.observedAt} />
               {data.memory && <MemoryPanel memory={data.memory} failures={data.recentFailures} refresh={refresh} openTask={openTask} />}
             </div>
             <div className="min-w-0 space-y-4">

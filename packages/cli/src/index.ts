@@ -29,7 +29,7 @@ import {
 import { handleAlertsCommand, handlePatrolsCommand } from './commands/patrolsAlerts.js';
 import { handleResourcesCommand } from './commands/resources.js';
 import { handlePlansCommand } from './commands/plans.js';
-import { handleOrdersCommand } from './commands/orders.js';
+import { handleDeliveryCommand, handleOrdersCommand } from './commands/orders.js';
 import { handleTasksCommand } from './commands/tasks.js';
 import { handleUpdateCommand } from './commands/update.js';
 import { handleDigestCommand, handleWebhooksCommand } from './commands/webhooksDigest.js';
@@ -209,6 +209,8 @@ export async function runCli(
         return await handleResourcesCommand(ctx);
       case 'plans':
         return await handlePlansCommand(ctx);
+      case 'delivery':
+        return await handleDeliveryCommand(ctx);
       case 'orders':
         return await handleOrdersCommand(ctx);
       case 'tasks':

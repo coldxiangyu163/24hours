@@ -1,6 +1,6 @@
 import {
   getUnresolvedUserRequirementFeedback, getTaskReviewDecision, latestReviewerVerdict, orderId,
-  type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
+  type MergeAuditProof, type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
 } from '@24hours/shared';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { measurementsPassed } from './measurements.js';
@@ -98,4 +98,24 @@ export function orderBlockers(
   if (getUnresolvedUserRequirementFeedback(task, head).length) blockers.add('UNRESOLVED_USER_REQUIREMENT');
   if (current.phase !== 'review' || current.sendingReviewTo || task.reviewedSha !== head || task.status !== 'ready') blockers.add('ORDER_ACCEPTANCE_PENDING');
   return [...blockers];
+}
+
+/** Capture the proof with the merge event. The integrated commit may legitimately differ
+ * from the candidate (squash or merge). Only compare the evidence to the candidate. */
+export function mergeAuditProof(
+  store: DaemonStore, order: OrderRecord, task: Task, candidateSha: string, mergedSha: string, actor: 'human' | 'advisor',
+): MergeAuditProof {
+  const votes = orderVotes(store, order, task);
+  const { submission, verification } = order.current;
+  const submittedSha = submission?.headSha;
+  const verificationSha = verification?.headSha;
+  const approvals = votes.flatMap(v => v.decision === 'approved' && v.headSha ? [v.headSha] : []);
+  const mismatch = [submittedSha, verificationSha, task.verifiedSha, task.reviewedSha, ...approvals].some(sha => sha && sha !== candidateSha) ||
+    votes.some(v => v.decision && v.decision !== 'approved') || verification?.passed === false;
+  const complete = submittedSha && verificationSha && task.verifiedSha && task.reviewedSha &&
+    approvals.length > 0 && approvals.length === votes.length &&
+    measurementsPassed(order.contract, order.current.measurements, candidateSha) &&
+    !getUnresolvedUserRequirementFeedback(task, candidateSha).length;
+  return { actor, candidateSha, mergedSha, submittedSha, verificationSha, approvals, required: votes.length,
+    result: mismatch ? 'mismatched' : complete ? 'matched' : 'unknown' };
 }

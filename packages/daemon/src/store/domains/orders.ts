@@ -3,6 +3,7 @@ import type {
 } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import type { StoreContext } from '../context.js';
+import { recordFact } from './deliveryFacts.js';
 import { createTaskOnce } from './tasksHandoffs.js';
 
 export interface OrderAttempt {
@@ -91,6 +92,7 @@ export function createOrder(ctx: StoreContext, seed: OrderSeed) {
     const record: OrderRecord = { ...seed, taskId: task.id, taskNumber: task.seq!, history: [], revision: 1 };
     ctx.stmt('INSERT INTO work_orders(external_id, workspace_id, task_id, revision, record_json) VALUES(?, ?, ?, ?, ?)')
       .run(contract.externalId, workspaceId, task.id, record.revision, JSON.stringify(record));
+    recordFact(ctx, record, { event: 'intake', headSha: contract.baseSha });
     return { record, created: true, task };
   });
 }

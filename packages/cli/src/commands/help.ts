@@ -38,6 +38,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Send a tracked handoff (auto-resolves active task; blocks waiting_input/blocked targets unless --force; enforces review-round cap).',
     '  24h escalate <reason...> [--task <id|#N>] [--if-idle] [--force] [--queue]',
     '      Escalate to the workspace Advisor pane, or flag for human review if no Advisor pane is configured.',
+    '  24h delivery [--since 24|168] [--json]',
+    '      Read work order facts and candidate alignment. A seven-day window does not prove unattended operation.',
     '  24h memory [archived]',
     '      Read project decisions, prior failures and reusable rules. Revisit changed files before applying a rule.',
     '  24h resources [--skill-tag <skill>]... [--channel <channel>]',

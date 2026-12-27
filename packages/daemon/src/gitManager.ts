@@ -55,7 +55,7 @@ import {
 } from '@24hours/shared';
 import { DaemonHttpError, taskTransferConflict } from './errors.js';
 import { baselineMeasurement } from './orders/measurements.js';
-import { orderBlockers } from './orders/evidence.js';
+import { mergeAuditProof, orderBlockers } from './orders/evidence.js';
 import { execFileCapture, newId, runShellCommand, slugify } from './execUtil.js';
 import { resolveRealGitPath } from './gitShim.js';
 import type { PtyManager } from './ptyManager.js';
@@ -2624,6 +2624,14 @@ export class GitManager {
             worktreeCleaned, mergedBy, ...(mergedByPaneId ? { mergedByPaneId } : {}),
           },
         });
+        const externalId = orderId(previous);
+        const order = externalId && this.store.getOrder(externalId);
+        if (order && order.workspaceId === workspaceId && order.taskId === taskId) {
+          this.store.recordDeliveryFact(order, {
+            event: 'merged', headSha,
+            proof: mergeAuditProof(this.store, order, previous, headSha, mergedSha, mergedBy),
+          });
+        }
         const acknowledgedAlerts = this.store.acknowledgeAlertsByTask(workspaceId, taskId, TASK_COMPLETION_ALERT_KINDS);
         const warning = cleanupAlert && this.store.createAlert({
           workspaceId, taskId, kind: 'human_input_needed', severity: 'warning', ...cleanupAlert,

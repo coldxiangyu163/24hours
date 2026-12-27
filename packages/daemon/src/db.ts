@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 34 as const;
+export const LATEST_SCHEMA_VERSION = 35 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -848,6 +848,25 @@ const MIGRATIONS: readonly SchemaMigration[] = [
             WHERE last_vote_at IS NOT NULL;`);
       }
     },
+  },
+  {
+    version: 35,
+    name: 'delivery_facts',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS delivery_facts (
+      id INTEGER PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      external_id TEXT NOT NULL REFERENCES work_orders(external_id) ON DELETE CASCADE,
+      task_id TEXT NOT NULL,
+      attempt_id TEXT NOT NULL,
+      event TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      handoff_id TEXT,
+      head_sha TEXT,
+      proof_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_delivery_fact_window ON delivery_facts(workspace_id, recorded_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_delivery_assignment_attempt ON delivery_facts(external_id, attempt_id, id)
+      WHERE event = 'assignment_write';`),
   },
 ];
 

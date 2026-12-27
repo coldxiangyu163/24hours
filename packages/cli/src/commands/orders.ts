@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-  API_ROUTES, fullOrderSha, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type OrderReceipt,
+  API_ROUTES, fullOrderSha, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
 } from '@24hours/shared';
 import { CliUsageError, getStringListOption, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
@@ -103,5 +103,30 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
     throw new Error('The daemon did not confirm this work order. Inspect the current receipt before retrying.');
   }
   printOutput(globals.json, receipt, globals.json ? '' : summary(receipt));
+  return 0;
+}
+
+export async function handleDeliveryCommand({ rest, options, globals, client, env, cwd, printOutput }: CliCommandContext) {
+  const value = getStringOption(options, 'since') ?? '24';
+  if (rest.length || Object.keys(options).some(k => k !== 'since') || !['24', '168'].includes(value)) {
+    throw new CliUsageError('Use 24h delivery [--since 24|168] [--json].');
+  }
+  const ws = await client.resolveWorkspaceId(globals, env, cwd);
+  const audit = await client.request<DeliveryAudit>('GET', API_ROUTES.deliveryAudit(ws) + '?hours=' + value);
+  if (audit?.schema !== '24hours.delivery-audit.v1' || audit.workspaceId !== ws || audit.sinceHours !== Number(value)) {
+    throw new Error('The daemon did not return the requested audit.');
+  }
+  const c = audit.counts;
+  printOutput(globals.json, audit, [
+    'Recorded work orders · ' + audit.windowStart + ' → ' + audit.windowEnd,
+    'Tracking since ' + audit.trackingSince + (audit.partialWindow ? ' · partial window' : ''),
+    'Intake ' + c.intake + ' · writes started ' + c.assignment_write + ' · acknowledged ' + c.received + ' · submitted ' + c.submission,
+    'Coordinator actions: ' + c.repair + ' repairs · ' + c.review_replacement + ' review replacements',
+    'Local merges: ' + audit.humanMerges + ' human · ' + audit.advisorMerges + ' Advisor',
+    'Candidate evidence: ' + audit.matched + ' matched · ' + audit.mismatched + ' mismatched · ' + audit.unknownProof + ' unknown',
+    'Repeated assignment writes: ' + audit.repeatedWrites + ' · uncertain writes: ' + audit.uncertainWrites +
+      ' · unchanged submissions held: ' + c.no_progress,
+    'These counts do not establish continuous uptime or unattended operation.',
+  ].join('\n'));
   return 0;
 }

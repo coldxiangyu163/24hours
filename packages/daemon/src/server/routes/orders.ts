@@ -18,10 +18,12 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     sendJson(res, result.stage === 'imported' ? 201 : 200, result, noStoreHeaders);
     return true;
   }
-  if (parts[3] === 'delivery' && method === 'GET' && parts.length === 4) {
+  if (parts[3] === 'delivery' && method === 'GET' && (parts.length === 4 || parts.length === 5 && parts[4] === 'audit')) {
     const hours = request.url.searchParams.get('hours') ?? '24';
     if (hours !== '24' && hours !== '168') throw new DaemonHttpError(400, 'INVALID_WINDOW', 'Choose 24 or 168 hours.');
-    sendJson(res, 200, await deliveryOverview(ctx, workspace, hours === '24' ? 24 : 168), noStoreHeaders);
+    const window = hours === '24' ? 24 : 168;
+    sendJson(res, 200, parts[4] === 'audit' ? ctx.store.deliveryAudit(workspace.id, window) :
+      await deliveryOverview(ctx, workspace, window), noStoreHeaders);
     return true;
   }
   if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources' && parts[3] !== 'memory') return false;

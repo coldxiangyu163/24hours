@@ -56,6 +56,7 @@ import { nextWorkspaceUpdatedAt, type WebhookTargetWithSecret } from './store/ro
 import * as patrolsAlertsWebhooks from './store/domains/patrolsAlertsWebhooks.js';
 import * as tasksHandoffs from './store/domains/tasksHandoffs.js';
 import * as reviewReceipts from './store/domains/reviewReceipts.js';
+import * as facts from './store/domains/deliveryFacts.js';
 import * as orders from './store/domains/orders.js';
 import * as workspacesPanes from './store/domains/workspacesPanes.js';
 
@@ -341,7 +342,13 @@ export class DaemonStore {
   // --- Workspaces ---
 
   markHandoffWriting(id: string, deferred: boolean, order = false): void {
-    this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ?, order_write_started = ? WHERE id = ?").run(+deferred, +order, id);
+    const mark = () => this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ?, order_write_started = ? WHERE id = ?")
+      .run(+deferred, +order, id);
+    if (!order) { mark(); return; }
+    this.runInTransaction(() => {
+      mark();
+      facts.recordAssignmentWrite(this.ctx, id);
+    });
   }
 
   finishHandoffWrite(id: string) {
@@ -987,7 +994,16 @@ export class DaemonStore {
   }
   listOrders(workspaceId: string) { return orders.listOrders(this.ctx, workspaceId); }
   createOrder(seed: orders.OrderSeed) { return orders.createOrder(this.ctx, seed); }
-  saveOrder(order: orders.OrderRecord) { orders.saveOrder(this.ctx, order); }
+  saveOrder(order: orders.OrderRecord, fact?: facts.Fact) {
+    if (!fact) return orders.saveOrder(this.ctx, order);
+    this.runInTransaction(() => {
+      orders.saveOrder(this.ctx, order);
+      facts.recordFact(this.ctx, order, fact);
+    });
+  }
+
+  recordDeliveryFact(order: orders.OrderRecord, fact: facts.Fact) { facts.recordFact(this.ctx, order, fact); }
+  deliveryAudit(workspaceId: string, hours: 24 | 168, now?: number) { return facts.deliveryAudit(this.ctx, workspaceId, hours, now); }
 
   getReviewReceipt(task: Task, requestId: string, req?: RecordReviewRequest) {
     return reviewReceipts.getReviewReceipt(this.ctx, task, requestId, req);

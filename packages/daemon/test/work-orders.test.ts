@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryOverview, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -132,6 +132,7 @@ describe('bounded external work orders', () => {
     expect(await f.receive(next)).toBe(checkout);
     const attemptId = next.attemptId;
     expect((await f.action('submit', { ...bad, attemptId }, f.second)).status).toBe(409);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.no_progress).toBe(1);
     git(checkout, 'commit', '--allow-empty', '-m', 'Same content again');
     const duplicate = { ...bad, attemptId, headSha: git(checkout, 'rev-parse', 'HEAD') };
     expect((await f.action('submit', duplicate, f.second)).data.error?.code).toBe('ORDER_REPEATED_CANDIDATE');
@@ -141,6 +142,7 @@ describe('bounded external work orders', () => {
     expect(held.verification).toBeUndefined();
     await f.action('submit', duplicate, f.second);
     expect((await f.show()).revision).toBe(held.revision);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.no_progress).toBe(2);
     expect(f.store.countHandoffs(f.ws.id, { taskId: original.taskId })).toBe(2);
     const headSha = commit(checkout, 'fixed');
     const submit = { attemptId, headSha, summary: 'Repaired', risks: ['Windows not exercised'] };
@@ -218,6 +220,12 @@ describe('bounded external work orders', () => {
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(headSha);
     const merged = (await f.intake()).data;
     const home = (await f.call<DeliveryOverview>(API_ROUTES.delivery(f.ws.id) + '?hours=168')).data;
+    const audit = (await f.call<DeliveryAudit>(API_ROUTES.deliveryAudit(f.ws.id) + '?hours=168')).data;
+    expect(audit).toMatchObject({ workspaceId: f.ws.id, partialWindow: true, humanMerges: 1, matched: 1, unknownProof: 0,
+      counts: { intake: 1, repair: 2, received: 3, submission: 3, merged: 1 } });
+    expect(audit.entries[0]).toMatchObject({ event: 'merged', proof: { actor: 'human', result: 'matched',
+      candidateSha: headSha, submittedSha: headSha, verificationSha: headSha, approvals: [headSha] } });
+    expect(JSON.stringify(audit)).not.toMatch(/Missing edge case|git grep|Repaired/);
     expect(home).toMatchObject({ sinceHours: 168, orders: [], digest: { mergedCount: 1, mergedTasks: [{ mergedSha: headSha }] } });
     expect((await f.call(API_ROUTES.delivery(f.ws.id) + '?hours=any')).status).toBe(400);
     expect(merged).toMatchObject({
@@ -313,6 +321,7 @@ describe('bounded external work orders', () => {
     expect(replaced.map(r => r.status)).toEqual([200, 200]);
     const after = await f.show();
     expect(after.reviewers[0]).toEqual(first.reviewers[0]);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.review_replacement).toBe(1);
     expect(after.reviewers[1]).toMatchObject({ previousDeliveries: [{ id: retry.handoffId, status: 'cancelled' }] });
     expect(after.reviewers[1]?.delivery.id).not.toBe(retry.handoffId);
     expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(4);
@@ -710,4 +719,27 @@ it('previews studio documents without mutation and rejects team drift, edited pa
   expect((await f.call(path, confirm)).data).toMatchObject({ stage: 'existing' });
   expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
   expect(f.store.countHandoffs(f.ws.id, {})).toBe(1);
+});
+
+it('distinguishes an unconfirmed write, a repeated start across a window boundary and a missing merge proof', async () => {
+  const f = await setup();
+  const item = (await f.intake()).data;
+  const order = f.store.getOrder(item.externalId)!;
+  const id = item.delivery.id!;
+  f.store.markHandoffWriting(id, true, true);
+  expect(f.store.deliveryAudit(f.ws.id, 24)).toMatchObject({ uncertainWrites: 1, repeatedWrites: 0 });
+  const prior = new Date(Date.now() - 25 * 3600_000).toISOString();
+  f.daemon.database.db.prepare("UPDATE delivery_facts SET recorded_at = ? WHERE event = 'assignment_write'").run(prior);
+  f.store.markHandoffWriting(id, true, true);
+  f.store.recoverInterruptedHandoffs();
+  f.store.recordDeliveryFact(order, { event: 'merged' });
+  const day = f.store.deliveryAudit(f.ws.id, 24);
+  expect(day).toMatchObject({ counts: { assignment_write: 1, merged: 1 }, uncertainWrites: 1,
+    repeatedWrites: 1, matched: 0, mismatched: 0, unknownProof: 1 });
+  expect(f.store.deliveryAudit(f.ws.id, 168)).toMatchObject({ counts: { assignment_write: 2 }, repeatedWrites: 1 });
+  for (let i = 0; i < 90; i++) f.store.recordDeliveryFact(order, { event: 'repair' });
+  const longer = f.store.deliveryAudit(f.ws.id, 24);
+  expect(longer.counts.repair).toBe(90);
+  expect(longer.entries).toHaveLength(80);
+  expect(longer.truncated).toBe(true);
 });

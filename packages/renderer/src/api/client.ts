@@ -2,6 +2,7 @@ import {
   API_ROUTES,
   type OrderReceipt,
   type DeliveryOverview,
+  type DeliveryAudit,
   type IntakeResult,
   type PlanReceipt,
   type ProjectNote,
@@ -738,6 +739,10 @@ export class DaemonApiClient {
     return this.request(API_ROUTES.intake(workspaceId), { method: 'POST', body: JSON.stringify(
       stamp ? { stage: 'confirm', document, stamp } : { stage: 'preview', document },
     ) });
+  }
+
+  getDeliveryAudit(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryAudit> {
+    return this.request(API_ROUTES.deliveryAudit(workspaceId) + '?hours=' + hours, { cache: 'no-store', signal });
   }
 
   getDelivery(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryOverview> {

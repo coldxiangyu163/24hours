@@ -6,6 +6,7 @@ import { DaemonHttpError } from '../errors.js';
 import { newId } from '../execUtil.js';
 import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
+import type { Fact } from '../store/domains/deliveryFacts.js';
 import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes, reviewKey } from './evidence.js';
@@ -58,8 +59,8 @@ export class WorkOrderService {
     return readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id));
   }
 
-  private save(order: OrderRecord) {
-    this.ctx.store.saveOrder(order);
+  private save(order: OrderRecord, fact?: Fact) {
+    this.ctx.store.saveOrder(order, fact);
     const task = this.ctx.store.getTask(order.taskId);
     if (task) this.ctx.wsHub.broadcastBoardUpdated(order.workspaceId, 'task_updated', task);
   }
@@ -189,7 +190,7 @@ export class WorkOrderService {
       if (action === 'ack' && onlyKeys(raw, ['attemptId'])) {
         if (!current.receivedAt) {
           current.receivedAt = new Date().toISOString();
-          this.save(order);
+          this.save(order, { event: 'received', handoffId: current.assignment });
         }
         return;
       }
@@ -297,7 +298,7 @@ export class WorkOrderService {
         current.repeatedCandidate = { headSha: data.headSha, previousAttemptId: duplicate.attemptId, detectedAt: new Date().toISOString() };
         current.phase = 'blocked';
         current.reason = 'ORDER_NO_PROGRESS';
-        this.save(order);
+        this.save(order, { event: 'no_progress', headSha: data.headSha });
       }
       conflict('ORDER_REPEATED_CANDIDATE', 'The same content was already submitted. Supply changed files within this attempt.');
     }
@@ -311,13 +312,13 @@ export class WorkOrderService {
       current.scopeViolations = violations;
       current.phase = 'rework';
       current.reason = 'ORDER_SCOPE';
-      this.save(order);
+      this.save(order, { event: 'submission', headSha: data.headSha });
       return;
     }
     current.phase = 'checking';
     this.ctx.store.runningOrderChecks.add(current.id);
     try {
-      this.save(order);
+      this.save(order, { event: 'submission', headSha: data.headSha });
       const output = new Map<string, string>();
       const checkIds = new Set(contract.acceptance.filter(c => c.metric).map(c => c.checkId));
       const { result, task: checked } = await this.ctx.gitManager.verifyTask(ws, task, { headSha: data.headSha, output, checkIds });
@@ -405,7 +406,7 @@ export class WorkOrderService {
     }
     current.requests[reviewer.paneId] = handoff.id;
     delete current.sendingReviewTo;
-    this.save(order);
+    this.save(order, previous ? { event: 'review_replacement', headSha, handoffId: handoff.id } : undefined);
   }
 
   private async review(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: OrderReview, actor: Actor) {
@@ -490,7 +491,7 @@ export class WorkOrderService {
       status: 'inbox', assignedPaneId: null, verifiedSha: null, reviewedSha: null,
       lastVerifyResult: null, lastReviewVerdict: null, reviewVerdicts: [],
     }, 'orders', (_, next) => {
-      this.ctx.store.saveOrder(order);
+      this.ctx.store.saveOrder(order, { event: 'repair', headSha: current.submission?.headSha });
       return next;
     });
     if (!updated) conflict('ORDER_CHANGED', 'Check the existing work first.');
