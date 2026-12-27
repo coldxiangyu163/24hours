@@ -332,6 +332,7 @@ export class DaemonApiClient {
     return this.request<InspectRepoResponse>(API_ROUTES.WORKSPACES_INSPECT_REPO, {
       method: 'POST',
       body: JSON.stringify({ repoPath }),
+      signal: AbortSignal.timeout(15_000),
     });
   }
 

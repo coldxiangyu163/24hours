@@ -282,5 +282,16 @@ describe('WorkspaceCreatorForm smart CLI recommendation UI', () => {
     expect(host.querySelector('[data-testid="workspace-launch-preview"]')?.textContent).toContain(
       'Interactive Shell',
     );
+    const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    expect(button('create-workspace-submit').textContent).toContain('3 terminals');
+    expect(button('workspace-readonly-warning').textContent).toContain('Review');
+    await act(() => button('workspace-shell-solo').click());
+    expect(document.activeElement).toBe(button('workspace-change-team-toggle'));
+    expect(button('workspace-readonly-warning')).toBeNull();
+    expect(host.querySelectorAll('[data-testid="workspace-launch-preview-pane"]')).toHaveLength(1);
+    expect(button('team-draft-rescan')).toBeTruthy();
+    await act(() => useAppStore.setState({ adapters: makeAdapters(['codex', 'shell']) }));
+    expect(button('workspace-launch-preview').textContent).toContain('Codex');
+    expect(host.querySelectorAll('[data-testid="workspace-launch-preview-pane"]')).toHaveLength(1);
   });
 });

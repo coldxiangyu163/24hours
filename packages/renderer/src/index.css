@@ -1128,6 +1128,34 @@ body,
   }
 }
 
+/* In a short window the repository field should be immediately reachable. */
+@media (height < 30rem) {
+  .workspace-landing {
+    padding-block: 10px;
+  }
+
+  .workspace-intro {
+    flex-direction: row;
+    justify-content: center;
+    gap: 0.5rem;
+  }
+
+  .workspace-intro h2 {
+    margin-top: 0;
+    font-size: 1rem;
+  }
+
+  .workspace-intro > p {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .workspace-creator :is(button, input[type='text'], input[type='number'], select) {
+    min-height: 44px;
+  }
+}
+
 /* A project switcher and five 44px controls fit on a phone without losing
    the workspace name. Keep the OS-specific titlebar insets above intact. */
 @media (width < 48rem) {

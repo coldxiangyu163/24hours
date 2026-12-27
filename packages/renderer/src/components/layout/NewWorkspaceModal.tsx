@@ -25,6 +25,7 @@ import {
   type SquadTemplate,
 } from '@24hours/shared';
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
+import { ApiClientError } from '../../api/client';
 import { useAppStore } from '../../store/appStore';
 import {
   DEFAULT_ADAPTER_PREFERENCES,
@@ -232,6 +233,10 @@ export function WorkspaceCreatorForm({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pathRequired, setPathRequired] = useState(false);
+  const [previewChanged, setPreviewChanged] = useState(false);
+  const revisionNotice = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return () => {
@@ -266,6 +271,7 @@ export function WorkspaceCreatorForm({
           if (inspectReqIdRef.current !== reqId || latestRepoPathRef.current.trim() !== trimmed) {
             return null;
           }
+          if (!result || typeof result.valid !== 'boolean') throw new Error('Invalid repository inspection response.');
           setInspectedRepo({ path: trimmed, result });
           if (result.valid && result.defaultBranch && !branchManuallyEditedRef.current) {
             setDefaultBranch(result.defaultBranch);
@@ -301,13 +307,13 @@ export function WorkspaceCreatorForm({
       setInspectError(null);
       return;
     }
-    if (inspectedRepo?.path === trimmed) return;
+    if (inspectedRepo?.path === trimmed || inspectError) return;
 
     const timer = window.setTimeout(() => {
       void runInspectRepo(trimmed);
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [repoPath, inspectedRepo?.path, runInspectRepo]);
+  }, [repoPath, inspectedRepo?.path, inspectError, runInspectRepo]);
 
   const selectedTemplate =
     availableTemplates.find((tmpl) => tmpl.id === templateId) ?? availableTemplates[0];
@@ -355,6 +361,8 @@ export function WorkspaceCreatorForm({
     setRepoPath(nextPath);
     setSubmitting(false);
     setError(null);
+    setPathRequired(false);
+    setPreviewChanged(false);
     if (inFlightInspectRef.current && inFlightInspectRef.current.path !== nextPath.trim()) {
       inspectReqIdRef.current += 1;
       inFlightInspectRef.current = null;
@@ -418,15 +426,20 @@ export function WorkspaceCreatorForm({
   const maxReviewRounds = roundsChoice ?? defaults?.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
   const autoStartPanes = startChoice ?? (currentInspection?.repoConfigHasExecFields && !trustRepoConfig
     ? false : defaults?.autoStartPanes ?? true);
-  const repoInvalidMessage =
-    currentInspection && !currentInspection.valid
-      ? currentInspection.error ||
-        (!currentInspection.exists
-          ? t('newWorkspace.errDirNotFound')
-          : !currentInspection.isGitRepo
-            ? t('newWorkspace.errNotGitRepo')
-            : t('newWorkspace.errInvalidRepoPath'))
-      : inspectError;
+  const repoInvalidMessage = pathRequired && !trimmedRepoPath ? t('newWorkspace.errRepoRequired')
+    : inspectError ? t('newWorkspace.checkFailed')
+    : !currentInspection || currentInspection.valid ? null
+    : !currentInspection.exists ? t('newWorkspace.errDirNotFound')
+    : !currentInspection.isGitRepo ? t('newWorkspace.errNotGitRepo')
+    : t('newWorkspace.errInvalidRepoPath');
+  const repoDiagnostic = inspectError || (!currentInspection?.valid ? currentInspection?.error : undefined);
+  const retryInspection = async () => {
+    if (!trimmedRepoPath || inspecting) return;
+    setInspectedRepo(null);
+    await runInspectRepo(trimmedRepoPath);
+    if (latestRepoPathRef.current.trim() === trimmedRepoPath) repoInputRef.current?.focus();
+  };
+
   const hasUntrustedExecConfig = Boolean(
     currentInspection?.valid &&
       currentInspection.hasRepoConfig &&
@@ -446,11 +459,12 @@ export function WorkspaceCreatorForm({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const epoch = ++submitEpochRef.current;
     const submittedPath = trimmedRepoPath;
     setError(null);
     if (!submittedPath) {
-      setError(t('newWorkspace.errRepoRequired'));
+      setPathRequired(true);
       repoInputRef.current?.focus();
       return;
     }
@@ -459,10 +473,10 @@ export function WorkspaceCreatorForm({
     if (!resolvedName) {
       setCustomizeOpen(true);
       setError(t('newWorkspace.errNameRequired'));
+      requestAnimationFrame(() => nameInputRef.current?.focus());
       return;
     }
-    if (currentInspection && !currentInspection.valid) {
-      setError(repoInvalidMessage || t('newWorkspace.errRepoMustBeGit'));
+    if (repoInvalidMessage) {
       repoInputRef.current?.focus();
       return;
     }
@@ -473,19 +487,12 @@ export function WorkspaceCreatorForm({
       if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) {
         return;
       }
-      if (inspection && !inspection.valid) {
-        const invalidMsg =
-          inspection.error ||
-          (!inspection.exists
-            ? t('newWorkspace.errDirNotFound')
-            : !inspection.isGitRepo
-              ? t('newWorkspace.errNotGitRepo')
-              : t('newWorkspace.errInvalidRepoPath'));
-        setError(invalidMsg);
+      if (!inspection?.valid) {
         repoInputRef.current?.focus();
         return;
       }
 
+      setPreviewChanged(false);
       const resolvedDefaultBranch = branchManuallyEditedRef.current
         ? defaultBranch.trim() || 'main'
         : inspection?.valid && inspection.defaultBranch
@@ -535,7 +542,22 @@ export function WorkspaceCreatorForm({
       onSuccess?.();
     } catch (err) {
       if (submitEpochRef.current === epoch && latestRepoPathRef.current.trim() === submittedPath) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (err instanceof ApiClientError && (err.code === 'REPO_CONFIG_CHANGED' || err.code === 'INVALID_REPO_PATH')) {
+          // An approval belongs to the preview the user actually inspected.
+          // Only read the new version. The next create needs an explicit action.
+          setTrustRepoConfig(false);
+          setAdoptRecommendedVerify(false);
+          setAutoStartPanes(start => start === false ? false : undefined);
+          setInspectedRepo(null);
+          const fresh = await runInspectRepo(submittedPath);
+          if (submitEpochRef.current !== epoch || latestRepoPathRef.current.trim() !== submittedPath) return;
+          if (fresh?.valid) {
+            setPreviewChanged(true);
+            requestAnimationFrame(() => revisionNotice.current?.focus());
+          } else repoInputRef.current?.focus();
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
       }
     } finally {
       if (submitEpochRef.current === epoch) {
@@ -607,6 +629,24 @@ export function WorkspaceCreatorForm({
       ? t(selectedTemplateCopyKeys.nameKey)
       : (selectedTemplate?.name ?? '');
 
+  const shellsOnly = !useTrustedRepoPanes && paneDrafts.length > 0 && paneDrafts.every(p => p.adapterId === 'shell');
+  const automaticShells = shellsOnly && cliRecommendation.strategy === 'shell_fallback' && !hasActiveTemplateOverrides;
+  const offerSolo = automaticShells && paneDrafts.length > 1 && availableTemplates.some(t => t.id === 'squad-solo');
+  const launchPreview = useRef<HTMLDivElement>(null);
+  const rescan = async () => {
+    await fetchAdapters(true);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) launchPreview.current?.focus({ preventScroll: true });
+    });
+  };
+  const chooseTemplate = (id: string) => {
+    setPanesManuallyEdited(true);
+    if (selectedTemplate?.id !== id) setPaneOverrides(new Map());
+    setTemplateId(id);
+    setTeamPickerOpen(false);
+    changeTeamButtonRef.current?.focus();
+  };
+
   const detectedOrManualBranch = branchManuallyEdited
     ? defaultBranch.trim()
     : currentInspection?.valid && currentInspection.defaultBranch
@@ -627,18 +667,7 @@ export function WorkspaceCreatorForm({
   const customizeSummary = customizeSummaryParts.join(' · ');
 
   return (
-    <form onSubmit={handleSubmit} className={`@container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
-      {error && (
-        <div
-          data-testid="workspace-form-error"
-          id={`${formId}-error`}
-          role="alert"
-          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300"
-        >
-          {error}
-        </div>
-      )}
-
+    <form onSubmit={handleSubmit} className={`workspace-creator @container [overflow-wrap:anywhere] ${compact ? 'space-y-3.5' : 'space-y-4'}`}>
       {/* Primary Step 1 Decision A: Git Repository Path */}
       <div className="space-y-1.5">
         <label
@@ -652,15 +681,18 @@ export function WorkspaceCreatorForm({
             id={`${formId}-repo-path`}
             ref={repoInputRef}
             aria-required="true"
-            aria-invalid={Boolean(repoInvalidMessage || (!trimmedRepoPath && error)) || undefined}
-            aria-describedby={repoInvalidMessage ? `${formId}-repo-error` : !trimmedRepoPath && error ? `${formId}-error` : undefined}
+            aria-invalid={Boolean(repoInvalidMessage) || undefined}
+            aria-describedby={repoInvalidMessage ? `${formId}-repo-error` : undefined}
             name="repoPath"
             type="text"
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="none"
             data-testid="workspace-repo-input"
             value={repoPath}
             onChange={(e) => handleRepoPathChange(e.target.value)}
             onBlur={() => {
-              if (trimmedRepoPath && inspectedRepo?.path !== trimmedRepoPath) {
+              if (trimmedRepoPath && !inspectError && inspectedRepo?.path !== trimmedRepoPath) {
                 void runInspectRepo(trimmedRepoPath);
               }
             }}
@@ -690,7 +722,7 @@ export function WorkspaceCreatorForm({
         {inspecting && !repoInvalidMessage && (
           <div
             data-testid="repo-validating-status"
-            className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]"
+            className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--text-muted)]" role="status"
           >
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
             <span>{t('newWorkspace.inspectingRepo')}</span>
@@ -701,17 +733,29 @@ export function WorkspaceCreatorForm({
           <div
             data-testid="repo-validation-error"
             id={`${formId}-repo-error`}
-            className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] text-rose-600 dark:text-rose-300"
+            className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[0.6875rem] text-rose-800 dark:text-rose-300"
           >
             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            <span>{repoInvalidMessage}</span>
+            <div className="min-w-0 flex-1">
+              <p role="alert" data-testid="workspace-form-error">{repoInvalidMessage}</p>
+              {repoDiagnostic && <details className="mt-1 text-[var(--text-secondary)]">
+                <summary className="focus-ring cursor-pointer rounded-sm">{t('newWorkspace.checkDetails')}</summary>
+                <p className="mt-1 whitespace-pre-wrap">{repoDiagnostic}</p>
+              </details>}
+              {trimmedRepoPath && (
+                <button className="focus-ring mt-1 min-h-7 rounded-sm font-medium underline underline-offset-2" type="button"
+                  data-testid="repo-inspect-retry" disabled={inspecting || submitting} onClick={() => void retryInspection()}>
+                  {t('newWorkspace.retryCheck')}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
         {currentInspection?.valid && (
           <div
             data-testid="repo-validation-ok"
-            className="flex flex-wrap items-center gap-1.5 text-[0.6875rem] text-[var(--accent-fg)]"
+            role="status" className="flex items-center gap-1.5 text-[0.6875rem] text-[var(--accent-fg)]"
           >
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             <span>
@@ -721,6 +765,13 @@ export function WorkspaceCreatorForm({
                   })
                 : t('newWorkspace.validRepo')}
             </span>
+          </div>
+        )}
+
+        {previewChanged && currentInspection?.valid && (
+          <div role="alert" ref={revisionNotice} tabIndex={-1} data-testid="repo-preview-changed"
+            className="focus-ring rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+            {t('newWorkspace.previewChanged')}
           </div>
         )}
 
@@ -843,17 +894,17 @@ export function WorkspaceCreatorForm({
 
       {/* Squad summary + default-collapsed template picker */}
       <div>
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-medium text-[var(--text-secondary)]">
+        <div className="mb-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 text-xs @min-[28rem]:flex @min-[28rem]:justify-between">
+          <div className="contents min-w-0 items-center gap-1.5 @min-[28rem]:flex">
+            <span className="shrink-0 font-medium text-[var(--text-secondary)]">
               {t('newWorkspace.squadTemplate')}
             </span>
-            <span aria-hidden="true" className="text-[var(--text-faint)]">
+            <span aria-hidden="true" className="hidden text-[var(--text-faint)] @min-[28rem]:inline">
               ·
             </span>
             <span
               data-testid="workspace-selected-team-name"
-              className="min-w-0 truncate font-semibold text-[var(--text-primary)]"
+              className="col-span-2 row-start-2 min-w-0 text-balance font-semibold leading-snug text-[var(--text-primary)]"
             >
               {currentTeamLabel}
             </span>
@@ -903,13 +954,7 @@ export function WorkspaceCreatorForm({
                   type="button"
                   data-testid={`squad-template-${tmpl.id}`}
                   aria-pressed={selected}
-                  onClick={() => {
-                    setPanesManuallyEdited(true);
-                    if (!selected) setPaneOverrides(new Map());
-                    setTemplateId(tmpl.id);
-                    setTeamPickerOpen(false);
-                    changeTeamButtonRef.current?.focus();
-                  }}
+                  onClick={() => chooseTemplate(tmpl.id)}
                   className={`focus-ring flex cursor-pointer flex-col rounded-lg border px-3 py-2 text-left transition ${
                     selected
                       ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]'
@@ -950,8 +995,8 @@ export function WorkspaceCreatorForm({
 
         {/* Always-visible terminal launch preview in default collapsed state */}
         <div
-          data-testid="workspace-launch-preview"
-          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]"
+          data-testid="workspace-launch-preview" ref={launchPreview} tabIndex={-1}
+          className="focus-ring rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/45 px-3 py-2 text-[0.6875rem] text-[var(--text-secondary)]"
         >
           {useTrustedRepoPanes ? (
             <span>
@@ -964,20 +1009,23 @@ export function WorkspaceCreatorForm({
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium text-[var(--text-primary)]">
                   {autoStartPanes
-                    ? t('newWorkspace.launchPreviewStarting', { count: paneDrafts.length })
-                    : t('newWorkspace.launchPreviewStopped', { count: paneDrafts.length })}
+                    ? t(paneDrafts.length === 1 ? 'newWorkspace.launchPreviewSingle' : 'newWorkspace.launchPreviewStarting', { count: paneDrafts.length })
+                    : t(paneDrafts.length === 1 ? 'newWorkspace.launchPreviewSingleStopped' : 'newWorkspace.launchPreviewStopped', { count: paneDrafts.length })}
+                  {shellsOnly && <span className="ml-1.5 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)]">
+                    <CliBrandIcon id="shell" size="xs" />{t('newWorkspace.interactiveShell')}
+                  </span>}
                 </span>
                 {paneDrafts.map((pane, idx) => (
                   <span
                     key={`${pane.role}-${pane.name}-${idx}`}
                     data-testid="workspace-launch-preview-pane"
-                    className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[0.65625rem] text-[var(--text-primary)]"
                   >
-                    <CliBrandIcon id={pane.adapterId} size="xs" />
+                    {!shellsOnly && <CliBrandIcon id={pane.adapterId} size="xs" />}
                     <span className="font-semibold">{pane.name}</span>
-                    <span className="text-[var(--text-muted)]">
+                    {!shellsOnly && <span className="text-[var(--text-muted)]">
                       ({resolvePaneRuntimeName(pane.adapterId)})
-                    </span>
+                    </span>}
                   </span>
                 ))}
               </div>
@@ -985,7 +1033,7 @@ export function WorkspaceCreatorForm({
                 <p data-testid="workspace-readonly-warning" className="mt-2 flex items-start gap-1.5 leading-relaxed text-amber-800 dark:text-amber-300">
                   <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
                   <span>
-                    {t('newWorkspace.readOnlyUnavailable', { names: unsupportedReadOnly.map(pane => pane.name).join(', ') })}
+                    {t(shellsOnly ? 'newWorkspace.shellReadOnly' : 'newWorkspace.readOnlyUnavailable', { names: unsupportedReadOnly.map(pane => pane.name).join(', ') })}
                     {readOnlyAlternative && (
                       <button type="button" data-testid="workspace-use-read-only-client"
                         className="focus-ring ml-1.5 rounded-sm font-semibold underline underline-offset-2" disabled={submitting}
@@ -1005,27 +1053,42 @@ export function WorkspaceCreatorForm({
                   {t('newWorkspace.promptUnsupported', { names: unsupportedPrompt.map(pane => pane.name).join(', ') })}
                 </p>
               )}
-              {recommendationNote && (
+              {(recommendationNote || shellsOnly) && (
                 <p
                   data-testid="workspace-cli-recommendation-note"
                   className="mt-1.5 text-[0.65625rem] text-[var(--text-muted)]"
                 >
-                  {recommendationNote}
+                  {recommendationNote ?? t('newWorkspace.manualShell')}
                 </p>
+              )}
+              {automaticShells && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-4 text-xs font-medium text-[var(--accent-fg)]">
+                  {offerSolo && (
+                    <button type="button" data-testid="workspace-shell-solo" disabled={submitting}
+                      className="focus-ring min-h-7 rounded hover:underline" onClick={() => chooseTemplate('squad-solo')}>
+                      {t('newWorkspace.shellSolo')}
+                    </button>
+                  )}
+                  <button type="button" data-testid="team-draft-rescan" disabled={scanning || submitting}
+                    className="focus-ring min-h-7 rounded hover:underline disabled:opacity-50"
+                    onClick={() => void rescan()}>
+                    {t(scanning ? 'common.loading' : 'teamDraft.rescan')}
+                  </button>
+                </div>
               )}
             </div>
           )}
         </div>
       </div>
 
-      <div data-testid="new-workspace-open-team-draft"
+      {!automaticShells && <div data-testid="new-workspace-open-team-draft"
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] leading-relaxed text-[var(--text-muted)]">
         <Sparkles className="size-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden="true" />
         {generatorMissing ? (
           <>
             <span className="min-w-[10rem] flex-1" data-testid="team-draft-unavailable">{t('teamDraft.noGenerator')}</span>
             <button type="button" className="focus-ring min-h-7 rounded text-[var(--accent-fg)] hover:underline disabled:opacity-50"
-              data-testid="team-draft-rescan" disabled={scanning || submitting} onClick={() => void fetchAdapters(true)}>
+              data-testid="team-draft-rescan" disabled={scanning || submitting} onClick={() => void rescan()}>
               {t(scanning ? 'common.loading' : 'teamDraft.rescan')}
             </button>
           </>
@@ -1044,7 +1107,7 @@ export function WorkspaceCreatorForm({
             </button>
           </>
         )}
-      </div>
+      </div>}
 
       {/* Secondary Roles & Policy (default-collapsed L1 disclosure) */}
       <div className="border-t border-[var(--border-subtle)] pt-3">
@@ -1067,7 +1130,7 @@ export function WorkspaceCreatorForm({
           </span>
           <span
             data-testid="workspace-customize-summary"
-            className="min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)]"
+            className="hidden min-w-0 truncate @min-[23rem]:inline text-[0.6875rem] text-[var(--text-muted)]"
           >
             {customizeSummary}
           </span>
@@ -1087,6 +1150,7 @@ export function WorkspaceCreatorForm({
                 <input
                   id={`${formId}-name`}
                   name="workspaceName"
+                  ref={nameInputRef}
                   type="text"
                   data-testid="workspace-name-input"
                   value={name}
@@ -1094,6 +1158,7 @@ export function WorkspaceCreatorForm({
                     const nextVal = e.target.value;
                     nameManuallyEditedRef.current = nextVal.trim().length > 0;
                     setName(nextVal);
+                    setError(null);
                   }}
                   placeholder={t('newWorkspace.workspaceNamePlaceholder')}
                   className="w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-[0.8125rem] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
@@ -1285,7 +1350,13 @@ export function WorkspaceCreatorForm({
         )}
       </div>
 
-      {/* Submit */}
+      {/* Keep server failures next to the primary action on long, scrollable forms. */}
+      {error && (
+        <div data-testid="workspace-form-error" role="alert"
+          className="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         {onCancel && (
           <button
@@ -1301,14 +1372,16 @@ export function WorkspaceCreatorForm({
           type="submit"
           data-testid="create-workspace-submit"
           disabled={submitting}
-          className="focus-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
+          className="focus-ring inline-flex min-h-8 max-w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1 text-xs font-semibold text-white shadow-xs transition hover:brightness-110 disabled:opacity-50"
         >
-          <Rocket className="h-3.5 w-3.5 shrink-0" />
+          <Rocket className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span>
             {autoStartPanes
               ? submitting
                 ? t('newWorkspace.launchingSquad')
-                : t('newWorkspace.createAndLaunch')
+                : shellsOnly
+                  ? t(paneDrafts.length === 1 ? 'newWorkspace.launchShell' : 'newWorkspace.launchShells', { count: paneDrafts.length })
+                  : t('newWorkspace.createAndLaunch')
               : submitting
                 ? t('newWorkspace.creatingWorkspace')
                 : t('newWorkspace.createWorkspace')}

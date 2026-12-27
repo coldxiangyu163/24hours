@@ -50,23 +50,23 @@ export function OnboardingEmptyState() {
   return (
     <div
       data-testid="onboarding-empty-state"
-      className="h-full min-h-0 flex-1 overflow-y-auto px-6 py-6"
+      className="workspace-landing h-full min-h-0 flex-1 overflow-y-auto p-[12px] sm:p-6"
     >
       <div className="mx-auto my-auto flex min-h-full max-w-2xl flex-col justify-center">
-        <div className="space-y-4">
+        <div className="space-y-3 sm:space-y-4">
           {/* Compact Hero */}
-          <div className="flex flex-col items-center text-center">
-            <BrandIcon className="h-8 w-8" />
-            <h2 className="mt-2.5 text-[1.25rem] font-semibold leading-tight tracking-[-0.025em] text-[var(--text-primary)]">
+          <div className="workspace-intro flex flex-col items-center text-center text-balance">
+            <BrandIcon className="size-6 shrink-0 sm:size-8" />
+            <h2 className="mt-1.5 text-[1.05rem] font-semibold leading-tight tracking-[-0.025em] sm:mt-2.5 sm:text-[1.25rem] text-[var(--text-primary)]">
               {t('onboarding.title')}
             </h2>
-            <p className="mt-1 max-w-lg text-[0.8125rem] leading-relaxed text-[var(--text-secondary)]">
+            <p className="mt-1 max-w-lg text-xs leading-normal sm:text-[0.8125rem] sm:leading-relaxed text-[var(--text-secondary)]">
               {t('onboarding.subtitle')}
             </p>
           </div>
 
           {/* Inline Creator */}
-          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 shadow-lg">
+          <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-[14px] shadow-lg sm:p-5">
             <WorkspaceCreatorForm compact />
           </div>
         </div>

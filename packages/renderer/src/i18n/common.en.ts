@@ -153,7 +153,7 @@ export const COMMON_EN = {
   // Toasts — Service & Local CLIs (appStore.ts)
   'toast.daemon.targetUpdated': 'Service target updated',
   'toast.adapters.scanComplete': 'CLI scan complete',
-  'toast.adapters.scanCompleteDesc': '{count} of {total} local CLIs detected.',
+  'toast.adapters.scanCompleteDesc': 'Found {count} of {total} terminal runtimes.',
   'toast.adapters.scanFailed': 'Failed to scan CLIs',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)

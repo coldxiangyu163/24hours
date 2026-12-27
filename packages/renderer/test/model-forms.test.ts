@@ -8,6 +8,7 @@ import {
   SQUAD_DUAL_REVIEW_TEMPLATE,
   type WorkspaceConfig,
 } from '@24hours/shared';
+import { ApiClientError } from '../src/api/client';
 import { NewWorkspaceModal } from '../src/components/layout/NewWorkspaceModal';
 import { OnboardingEmptyState } from '../src/components/layout/OnboardingEmptyState';
 import { SquadSection } from '../src/components/settings/SquadSection';
@@ -399,6 +400,51 @@ describe('workspace pane model overrides', () => {
     });
     expect(createWorkspace).not.toHaveBeenCalled();
     expect(field('workspace-form-error').textContent).toContain('Directory is not a valid Git repository.');
+  });
+
+  it('keeps creation separate from retry after a failed repository read', async () => {
+    const inspectRepo = vi.fn<AppState['inspectRepo']>()
+      .mockRejectedValueOnce(new Error('Temporary outage'))
+      .mockResolvedValue({ valid: true, exists: true, isGitRepo: true, defaultBranch: 'stable',
+        repoConfigRevision: 'missing', hasRepoConfig: false, repoConfigHasExecFields: false });
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+    await type('workspace-repo-input', '/repos/retry');
+    await click('create-workspace-submit');
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(field('repo-validation-error').textContent).toContain('Temporary outage');
+    expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    await click('repo-inspect-retry');
+    expect(createWorkspace).not.toHaveBeenCalled();
+    expect(field<HTMLInputElement>('workspace-repo-input').value).toBe('/repos/retry');
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'retry', defaultBranch: 'stable', repoConfigRevision: 'missing',
+    }));
+  });
+
+  it('refreshes a changed preview, clears the old approval and waits for a new create action', async () => {
+    const config = { valid: true, exists: true, isGitRepo: true, defaultBranch: 'stable',
+      repoConfigPath: '/repo/.24hours/workspace.json', hasRepoConfig: true, repoConfigHasExecFields: true };
+    const inspectRepo = vi.fn<AppState['inspectRepo']>().mockResolvedValueOnce({ ...config, repoConfigRevision: 'first' })
+      .mockResolvedValue({ ...config, repoConfigRevision: 'second', repoDefaults: { maxReviewRounds: 6 } });
+    createWorkspace.mockRejectedValueOnce(new ApiClientError(409, 'REPO_CONFIG_CHANGED', 'Configuration changed'));
+    useAppStore.setState({ newWorkspaceModalOpen: true, inspectRepo });
+    await mount(createElement(NewWorkspaceModal));
+    await type('workspace-repo-input', '/repo');
+    await act(() => { field('workspace-repo-input').focus(); field('workspace-customize-toggle').focus(); });
+    await click('workspace-customize-toggle');
+    await type('workspace-name-input', 'Keep this name');
+    await click('trust-repo-config-checkbox');
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ repoConfigRevision: 'first', trustRepoConfig: true }));
+    expect(field('repo-preview-changed').textContent).toContain('configuration changed');
+    expect(field<HTMLInputElement>('trust-repo-config-checkbox').checked).toBe(false);
+    expect(field<HTMLInputElement>('workspace-name-input').value).toBe('Keep this name');
+    await click('create-workspace-submit');
+    expect(createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({
+      repoConfigRevision: 'second', trustRepoConfig: false, maxReviewRounds: 6, autoStartPanes: false,
+    }));
   });
 
   it('ignores pending inspection when cancelled and never closes a newly reopened workspace modal', async () => {

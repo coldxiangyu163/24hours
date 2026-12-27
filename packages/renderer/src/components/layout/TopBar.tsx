@@ -504,7 +504,7 @@ export function TopBar({
     >
       {/* Left: Mobile drawer trigger + Workspace breadcrumb (only when rail is collapsed or mobile) */}
       <div
-        className={`shell-workspace-lead flex min-w-[68px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial ${
+        className={`${activeWorkspace ? 'shell-workspace-lead' : 'shell-welcome-lead'} flex min-w-[68px] flex-1 items-center gap-1.5 md:min-w-0 md:flex-initial ${
           activeWorkspace && !railCollapsed ? 'md:hidden' : ''
         }`}
       >
@@ -530,7 +530,8 @@ export function TopBar({
           </span>
         ) : (
           <span className="truncate pl-1 text-xs font-medium text-[var(--text-muted)]">
-            {t('topbar.welcome')}
+            <span className="@max-[26rem]:hidden">{t('topbar.welcome')}</span>
+            <span className="@min-[26rem]:hidden">24hours</span>
           </span>
         )}
       </div>

@@ -155,7 +155,7 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   // Toasts — Service & Local CLIs (appStore.ts)
   'toast.daemon.targetUpdated': '已切换服务地址',
   'toast.adapters.scanComplete': 'CLI 扫描完成',
-  'toast.adapters.scanCompleteDesc': '已检测到 {count}/{total} 个本地 CLI。',
+  'toast.adapters.scanCompleteDesc': '检测到 {count}/{total} 个终端运行环境。',
   'toast.adapters.scanFailed': '扫描本地 CLI 失败',
 
   // Toasts — Workspaces & Repo Trust (appStore.ts)
