@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Open **Delivery** for accepted candidates, local merge receipts, pending decisions, team availability, project memory and a 24-hour or seven-day audit. Choose it as the start view for one workspace.
+- Create a scoped development order or import a studio document. Pin the input commit, check IDs, independent reviewers and permitted files. Inspect measured regressions, risks and human decisions across attempts.
+- Validate dependency plans without dispatching. Explicitly opt into advancing one step after a matching local merge, or control each step manually.
+- Use the `orders`, `plans`, `resources`, `memory` and `delivery` CLI commands. Try the [disposable local example](examples/studio/README.md) without a model account.
+
 - Keep multiple task drafts in one window. Resume unfinished batches, feedback, evidence and review text from the command palette across workspaces.
 - Inspect a local merge receipt with the candidate, previous target, resulting commit, review, verification and requirement count. Copy the delivery summary for handoff.
 - Search pending work across workspaces on the connected host. Return from a task or terminal to the previous search, scroll position and keyboard focus.
@@ -19,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Inspect the Advisor’s decision, rationale, evidence and corrective actions in the local Merge Gate.
 
 ### Changed
+
+- Hold new tasks and wake-ups after three different consecutive local probe errors. Keep each observation and release the hold on a successful check. An identical open finding does not wake a pane again when the deduplication window expires.
+- Restrict digest reads to relevant task snapshots and indexed events. Preserve legacy, out-of-order review evidence.
 
 - Show where repository paths and terminals resolve. Offer a native directory picker only for a local filesystem. Use the connected host’s path format in manual and AI-assisted setup.
 - Choose whether to notify a developer about requested changes. Queue an opted-in notification while the terminal is stopped or busy. Require a choice for unassigned tasks with several developers.
@@ -32,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Load the terminal when a workspace mounts, keeping setup and connection recovery independent of xterm.
 
 ### Fixed
+
+- Read real patrol dry-run responses from the preview envelope. A preview still executes the configured probe.
+- Preserve versions and decimal numbers while stripping common Chinese list markers and nested Markdown checkboxes in batch task creation.
 
 - Recover lost task, feedback, review and local merge replies without replaying approvals. Preserve a deliberate Save to Inbox choice through retries.
 - Detect conflicting edits to feedback evidence and reviewer verdicts while allowing different reviewers to work in parallel. Preserve the focused field when a resolution changes remotely.

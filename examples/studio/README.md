@@ -1,5 +1,7 @@
 # Hand off a local development order
 
+[简体中文](README.zh-CN.md) · [Order template](order.json) · [Plan template](plan.json) · [Scripted demo](demo.mjs)
+
 Choose one executor. Keep discovery and priority in the studio. After assigning the order to 24hours, the studio only reads progress and requests explicit recovery. No callback, scheduled job, provider change, remote push or external messaging is required.
 
 Use a trusted workspace with Git worktrees, a clean local target branch, a developer pane and separate reviewer panes. Define the mandatory checks in the workspace first. The example uses the IDs `prefixes` and `composer`. Agree on the check definitions and keep the regression suite outside the allowed files. An allowed path is a check on committed history. It does not sandbox the process or guarantee that the code is safe to run. Only connect repositories and agents you trust.
@@ -15,6 +17,16 @@ node examples/studio/demo.mjs --json
 ```
 
 Each invocation creates an isolated local Git repository, an in-memory daemon on an ephemeral port and two real PTYs. Scripted Node programs stand in for the developer and independent reviewer. The first change leaves a failing test. The repair fixes it. The expected count of incorrect titles goes from 2 to 1 to 0. The example explicitly merges the verified result into its temporary repository, checks the audit and removes that repository on exit. It does not install a CLI, contact a model provider, change a user project or enable a schedule. The JSON result contains the order, observations, final receipt and audit, with fixture IDs that are only valid during that invocation.
+
+## Use the workbench
+
+Open **Delivery** in the sidebar or command palette. Choose **New order** to describe the outcome, select exact repository files and connect the pass condition to a required check. **Import work** accepts JSON from a file or the clipboard. The preview shows the target, responsible developer, review seats, matching project rules, checks and any authorization to advance after a merge. A changed client or policy invalidates confirmation. With several possible owners, select a person explicitly. The house icon makes Delivery the startup view for this workspace on this device.
+
+The overview separates recorded merges, accepted work that still needs a merge, decisions and other active work. Open a row to see the exact version and risks. A stopped pane with queued work needs to start. A pane that exited after receiving the prompt requires inspection. Never resend on the basis of a quiet terminal.
+
+![Delivery overview with an illustrative local team](../../docs/assets/delivery/home-en.png)
+
+[View the order form on a narrow screen](../../docs/assets/delivery/write-order-mobile.png)
 
 ## Minimal intake
 
@@ -113,3 +125,17 @@ To set a pane's local profile, first read its current revision and adapter using
 ```
 
 The optional quota is an operator's observation at a point in time. No provider is queried. A report of zero or an expired observation excludes that pane from recommendations until refreshed. Without a quota the status is unknown. No fixed cap is imposed. Editing startup settings invalidates the old profile. The service excludes busy, disconnected, blocked and already assigned panes. For equally available developers, it compares returns among completed attempts in the last 50 orders with one prior success and one prior return for small samples. Reviewers are never ranked by approval rate. Recommendations never move an assignment or select a different model.
+
+## Keep project decisions and inspect the audit
+
+Use **Delivery → Project memory** for decisions, failure notes and approved rules. Name the tracked files and describe the conditions for reconsideration. Only current rules matching the permitted scope are sent to the developer and reviewers. When the bound files change relative to the confirmed revision, the workbench flags the note and pauses its use. Unrelated changes leave the rule current. A human assesses the written conditions. The original receipt retains the rule revision used for that attempt.
+
+```sh
+24h memory -w "$WORKSPACE_ID" --json
+24h memory archived -w "$WORKSPACE_ID" --json
+24h delivery --since 168 -w "$WORKSPACE_ID" --json
+```
+
+The read-only audit accepts 24 or 168 hours. It distinguishes assignment writes, acknowledgements, submissions, coordinator requests, owner decisions and local merges. Compare proof against the candidate SHA, including when a squash or merge produces a new SHA. The latest 80 facts are listed and totals cover the reporting window. A transport start is recorded before writing to the PTY. Neither a transport count nor a successful exit establishes how many model invocations occurred.
+
+A partial window is explicitly flagged. Even a complete calendar window does not prove that the daemon ran continuously. Before assessing an unattended trial, independently record service availability and any human coordination outside 24hours. Keep these observations local to the explicitly authorized project.

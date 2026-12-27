@@ -8,7 +8,7 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.fetch': '正在核对最新回执…',
   'order.error': '暂时无法确认这份委托的状态，请刷新核对。',
   'order.uncertain': '没有收到操作确认。请先核对最新回执，避免重复操作。',
-  'order.checked': '核对于 {time}',
+  'order.checked': '已核对 · {time}',
   'order.attempt': '第 {number} 轮（上限 {limit} 轮）',
   'order.owner': '负责人',
   'order.actual': '当前提交',

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
-  House, Inbox, Kanban, Plus, Upload, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
+  ClipboardPlus, House, Inbox, Kanban, Loader2, Upload, RefreshCw, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
 import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -209,7 +209,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
           <div className="inline-flex shrink-0 gap-1.5">
             <button type="button" className={primary + ' @max-[22rem]:px-1.5'} data-testid="delivery-compose"
               aria-haspopup="dialog" aria-label={startLabel} title={startLabel} onClick={() => setIntake('form')}>
-              <Plus className="size-3.5" aria-hidden /><span className="hidden @[22rem]:inline">{startLabel}</span>
+              <ClipboardPlus className="size-4" aria-hidden /><span className="hidden @[22rem]:inline">{startLabel}</span>
             </button>
             <button type="button" onClick={() => setIntake('json')} data-testid="delivery-import" aria-haspopup="dialog"
               aria-label={t('order.intake.open')} title={t('order.intake.open')} className={outline + ' @max-[22rem]:px-1.5'}>

@@ -37,6 +37,7 @@ Suppose you assign a developer to restore unsent drafts after a disconnect. Late
 
 | What do you need to know? | Where to look |
 | --- | --- |
+| What did the team deliver? | Open **Delivery** for recent merges, accepted candidates, outstanding decisions and team availability. The house icon makes it this workspace's startup view on the current device. |
 | Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Open a task or terminal and return to your filters and reading position. |
 | Where did I leave off? | Search for **draft** in the command palette to find drafts in this window by workspace or saved task title. Use **Start another task** to capture something urgent while keeping a longer draft. |
 | Who got the message? | Choose a recipient when creating a task. Open the terminal’s queue count to inspect and withdraw a message before writing starts. Other messages and the worktree stay in place. |
@@ -162,9 +163,22 @@ See [skills/24hours/SKILL.md](skills/24hours/SKILL.md) for the complete command 
 
 ---
 
-### External work orders
+## Development orders and acceptance
 
-The [studio integration](examples/studio/README.md) binds a business ID, an exact base commit, permitted files, workspace checks and independent reviewers to one task. Use `24h orders import --file order.json -w <workspace-id>` to commission it and `24h orders show <business-id> --json -w <workspace-id>` to reconcile a lost reply. The receipt separates delivery, execution, acceptance and local merge. It includes the candidate commit, checks, reviewer decisions, new requirements, artifacts, remaining risks and next action.
+Open **Delivery → New order** to choose an outcome, exact files, required check, developer and independent reviewers. Choose **Import work** for an existing studio order or a dependency plan. The workbench shows the input revision, measured results, remaining risks and whether anything has actually merged.
+
+[Read the integration guide](examples/studio/README.md) · [Open the order template](examples/studio/order.json) · [Plan template](examples/studio/plan.json) · [See the delivery overview](docs/assets/delivery/home-en.png)
+
+After building from source, run `node examples/studio/demo.mjs` for a disposable local exercise. Two scripted Node clients use real PTYs and Git. No model account or live project is required.
+
+Set `ORDER_ID` to the external business ID and `WORKSPACE_ID` to its workspace, then read the receipt and the last seven days of recorded activity.
+
+```sh
+24h orders show "$ORDER_ID" --json -w "$WORKSPACE_ID"
+24h delivery --since 168 --json -w "$WORKSPACE_ID"
+```
+
+A seven-day query reports observed events. It cannot establish continuous uptime or hands-off operation. Read `partialWindow`, outstanding risks and any unknown outcomes before drawing conclusions.
 
 ## Declarative Blueprints (`.24hours/workspace.json`)
 

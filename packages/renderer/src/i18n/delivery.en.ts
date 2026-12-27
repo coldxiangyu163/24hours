@@ -6,7 +6,7 @@ export const DELIVERY_EN = {
   'order.fetch': 'Checking the latest receipt…',
   'order.error': 'Could not confirm this order. Refresh to check its current state.',
   'order.uncertain': 'No confirmation was received. Check the refreshed receipt before taking further action.',
-  'order.checked': 'Checked {time}',
+  'order.checked': 'Checked at {time}',
   'order.attempt': 'Attempt {number} of {limit}',
   'order.owner': 'Owner',
   'order.actual': 'Current HEAD',
