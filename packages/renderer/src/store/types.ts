@@ -111,6 +111,7 @@ export interface ToastItem {
   dedupKey?: string;
   /** While visible, follow this receipt without creating more notifications. */
   receipt?: DeliveryNotice;
+  alert?: Alert;
 }
 
 export type TerminalMinimumContrastRatio = 1 | 4.5 | 7;
@@ -207,6 +208,8 @@ export interface AppState {
   boardFilterPreset: BoardFilterPreset | null;
   maximizedPaneId: string | null;
   selectedTaskId: string | null;
+  /** Mounted task details can originate from either the board or Delivery. */
+  visibleTaskDrawer?: { taskId: string; workspaceId: string };
   taskDrawerRequest: { taskId: string; action: TaskDrawerAction } | null;
   newWorkspaceModalOpen: boolean;
   teamDraftModalMode: TeamDraftMode | null;

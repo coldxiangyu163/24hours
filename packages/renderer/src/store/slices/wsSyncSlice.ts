@@ -1,3 +1,4 @@
+import { alertText } from '../../utils/alertText';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import { translate } from '../../i18n/translate';
 import {
@@ -5,6 +6,7 @@ import {
   applyAlertToSummary,
   applyWorkspaceConfig,
   chooseWorkspaceConfig,
+  dismissAlertNotices,
   emitDesktopNotification,
   isDisplayedWorkspace,
   latestPatrolStats,
@@ -266,14 +268,20 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'board:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         let receivedTask = event.task;
-          if (event.reason === 'task_deleted' && event.taskId) recordTaskChange(event.workspaceId, event.taskId, null);
-          else if (event.task) {
-            const tasks = isForDisplay ? get().tasks : get().warmWorkspaceSnapshots[event.workspaceId]?.tasks;
-            const previous = tasks?.find(t => t.id === event.task!.id);
-            if (previous && previous.updatedAt > event.task.updatedAt) return;
+        if (event.reason === 'task_deleted' && event.taskId) {
+          recordTaskChange(event.workspaceId, event.taskId, null);
+          dismissAlertNotices(get(), a => a.workspaceId === event.workspaceId && a.taskId === event.taskId);
+        } else if (event.task) {
+          const tasks = isForDisplay ? get().tasks : get().warmWorkspaceSnapshots[event.workspaceId]?.tasks;
+          const previous = tasks?.find(t => t.id === event.task!.id);
+          if (previous && previous.updatedAt > event.task.updatedAt) return;
           receivedTask = retainTaskHead(previous, event.task);
           recordTaskChange(event.workspaceId, receivedTask.id, receivedTask);
+          if (!isCandidateReady(receivedTask)) {
+            const taskId = receivedTask.id;
+            dismissAlertNotices(get(), a => a.workspaceId === event.workspaceId && a.taskId === taskId && a.kind === 'merge_ready');
           }
+        }
         if (!isForDisplay) {
           const refreshingSwitchingTarget = switching && event.workspaceId === activeWorkspaceId;
           if (refreshingSwitchingTarget) {
@@ -689,7 +697,15 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'alert:created': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         const alert = event.alert;
-          recordAlertMutation(alert);
+        if (!alert.acknowledged && alert.kind === 'merge_ready' && alert.taskId) {
+          const tasks = isForDisplay ? get().tasks : get().warmWorkspaceSnapshots[event.workspaceId]?.tasks;
+          const current = tasks?.find(task => task.id === alert.taskId);
+          if (current && (current.mergedSha || current.archived || current.status === 'done' ||
+              current.updatedAt > alert.createdAt && !isCandidateReady(current))) break;
+        }
+        const cached = isForDisplay ? get().alerts : get().workspaceSummaries[event.workspaceId]?.alerts;
+        if (alert.workspaceId !== event.workspaceId || cached?.some(a => a.id === alert.id && a.acknowledged) ||
+            !recordAlertMutation(alert)) break;
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }
@@ -721,6 +737,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
             workspaceSummaries: nextSummaries,
           };
         });
+        if (alert.acknowledged) break;
+        const copy = alertText(alert, (key, params) => translate(get().locale, key, params));
         const dedupKey =
           alert.kind === 'review_escalated' && alert.taskId
             ? `escalation:${alert.taskId}`
@@ -729,10 +747,13 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
               : `alert:${alert.id}`;
         // The active drawer already presents the result of resolving feedback.
         // Keep the alert and OS notification, without stacking a duplicate toast.
-        const inOpenTask = isForDisplay && get().activeView === 'board' && get().selectedTaskId === alert.taskId;
+        const drawer = get().visibleTaskDrawer;
+        const inOpenTask = isForDisplay && ((get().activeView === 'board' && get().selectedTaskId === alert.taskId) ||
+          drawer?.workspaceId === alert.workspaceId && drawer.taskId === alert.taskId);
         if (!(inOpenTask && alert.kind === 'merge_ready' && alert.taskId)) get().pushToast({
-          title: alert.title,
-          description: alert.message,
+          title: copy.title,
+          description: copy.message,
+          alert,
           tone:
             alert.severity === 'critical' || alert.severity === 'error'
               ? 'error'
@@ -749,8 +770,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
                 ? `waiting_input:${alert.paneId}`
                 : `alert:${alert.id}`;
           emitDesktopNotification(
-            alert.title,
-            alert.message,
+            copy.title,
+            copy.message,
             {
               workspaceId: alert.workspaceId,
               taskId: alert.taskId,
@@ -767,7 +788,8 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       case 'alert:updated': {
         if (syncState.workspaceDeletedSeq.has(event.workspaceId)) return;
         const updatedAlert = event.alert;
-          if (!recordAlertMutation(updatedAlert)) break;
+        if (updatedAlert.workspaceId !== event.workspaceId || !recordAlertMutation(updatedAlert)) break;
+        if (updatedAlert.acknowledged) dismissAlertNotices(get(), a => a.id === updatedAlert.id);
         if (!isForDisplay && switching && event.workspaceId === activeWorkspaceId) {
           void get().refreshActiveWorkspace();
         }

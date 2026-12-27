@@ -3,6 +3,7 @@ import { apiClient } from '../../api/client';
 import { translate } from '../../i18n/translate';
 import {
   applyAlertToSummary,
+  dismissAlertNotices,
   displayedWorkspaceId,
   getErrorMessage,
   isDisplayedWorkspace,
@@ -208,6 +209,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
       const { alert } = await apiClient.ackAlert(wid, alertId);
       if (syncState.workspaceDeletedSeq.has(wid)) return;
       if (!recordAlertMutation(alert)) return;
+      if (alert.acknowledged) dismissAlertNotices(get(), a => a.id === alert.id);
       set((state) => {
         const nextSummaries = state.workspaceSummaries[wid]
           ? {
@@ -259,6 +261,7 @@ export const createPatrolsAlertsSlice: AppSliceCreator<PatrolsAlertsSlice> = (se
         const result = await apiClient.ackAllAlerts(wid, beforeId);
         if (syncState.workspaceDeletedSeq.has(wid)) return;
         const changed = new Map(result.alerts.map(a => [a.id, a]));
+        dismissAlertNotices(get(), a => !!changed.get(a.id)?.acknowledged);
         let newlyAcknowledged = 0;
         for (const alert of result.alerts) if (recordAlertMutation(alert)) newlyAcknowledged++;
         const merge = (alerts: Alert[]) => alerts.map(a => changed.get(a.id) ?? a);

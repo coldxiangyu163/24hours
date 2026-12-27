@@ -1,6 +1,7 @@
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useId,
@@ -371,6 +372,14 @@ function useTaskText(id: string, remote: string) {
 
 export function TaskDetailDrawer(props: TaskDetailDrawerProps) {
   const scope = useAppStore(state => detailDraftKey(state, props.task));
+  const { workspaceId, id } = props.task;
+  useLayoutEffect(() => {
+    const visibleTaskDrawer = { workspaceId, taskId: id };
+    useAppStore.setState({ visibleTaskDrawer });
+    return () => {
+      if (useAppStore.getState().visibleTaskDrawer === visibleTaskDrawer) useAppStore.setState({ visibleTaskDrawer: undefined });
+    };
+  }, [workspaceId, id]);
   return <TaskEditor key={scope ?? props.task.id} {...props} scope={scope} />;
 }
 

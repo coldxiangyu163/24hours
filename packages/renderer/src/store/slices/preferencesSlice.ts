@@ -637,11 +637,16 @@ export function createPreferencesSlice(
         };
       });
       if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
-        const timer = window.setTimeout(() => {
+        const expire = () => {
+          const notice = typeof document === 'undefined' ? null : document.getElementById(id);
+          if (notice?.matches(':focus-within, :hover')) {
+            syncState.toastDismissTimers.set(id, window.setTimeout(expire, 4000));
+            return;
+          }
           syncState.toastDismissTimers.delete(id);
           get().dismissToast(id);
-        }, 4000);
-        syncState.toastDismissTimers.set(id, timer);
+        };
+        syncState.toastDismissTimers.set(id, window.setTimeout(expire, 4000));
       }
     },
 

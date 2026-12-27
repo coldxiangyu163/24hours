@@ -1,4 +1,4 @@
-import { patrolAlertText } from '../../utils/patrolAlerts';
+import { alertText } from '../../utils/alertText';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -546,11 +546,11 @@ export function MorningDigestModal({
                         <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[0.5625rem] font-semibold uppercase text-amber-800 dark:text-amber-300">
                           {alert.severity}
                         </span>
-                        <span className="min-w-0 font-medium text-[var(--text-primary)]">{patrolAlertText(alert, t).title}</span>
+                        <span className="min-w-0 font-medium text-[var(--text-primary)]">{alertText(alert, t).title}</span>
                         {alert.taskId && onOpenTask && (
                           <button type="button" data-testid={`digest-alert-${alert.id}`} disabled={sending}
                             className="focus-ring ml-auto inline-flex min-h-6 shrink-0 items-center gap-1 rounded text-[0.6875rem] text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-9"
-                            aria-label={t('patrols.digest.openNamedTask', { title: patrolAlertText(alert, t).title })}
+                            aria-label={t('patrols.digest.openNamedTask', { title: alertText(alert, t).title })}
                             onClick={() => { onOpenTask(alert.taskId!); onClose(); }}>
                             {t('patrols.digest.openTask')}<ArrowUpRight aria-hidden="true" className="size-3" />
                           </button>
@@ -558,7 +558,7 @@ export function MorningDigestModal({
                       </div>
                       {alert.message && (
                         <p className="mt-0.5 text-[0.6875rem] text-[var(--text-muted)]">
-                          {patrolAlertText(alert, t).message}
+                          {alertText(alert, t).message}
                         </p>
                       )}
                     </li>

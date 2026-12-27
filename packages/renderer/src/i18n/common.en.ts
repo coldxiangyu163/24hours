@@ -148,6 +148,12 @@ export const COMMON_EN = {
   'notif.paneBlockedTitle': '{name} is blocked',
   'notif.paneBlockedFallbackBody': 'Pane is blocked and needs your attention.',
   'notif.readyToMergeTitle': 'Ready to Merge: {task}',
+  'notif.approved': 'Approved by {name} at SHA {sha}.',
+  'notif.approvedBy': 'Approved by {name}.',
+  'notif.direct': 'Direct acceptance by {name} at SHA {sha}.',
+  'notif.advisor': 'Advisor {name} confirmed the review and verification gate at {sha}.',
+  'notif.requirementMet': 'Additional requirement resolved at {sha}.',
+  'notif.gateReady': 'Adaptive merge checks satisfied at {sha}.',
   'notif.readyToMergeFallbackBody': 'Verified & reviewed — ready for local merge.',
 
   // Toasts — Service & Local CLIs (appStore.ts)

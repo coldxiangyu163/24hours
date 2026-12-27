@@ -430,6 +430,42 @@ describe('appStore desktop notifications & deep-link click routing', () => {
     expect(useAppStore.getState().focusedPaneId).toBe('p-rev');
   });
 
+  it('localizes approval notices, retires only the matching toast and ignores a replay after acknowledgement', async () => {
+    const store = useAppStore;
+    store.setState({ locale: 'zh-CN', activeView: 'delivery' });
+    const ready: Alert = {
+      id: 'a-ready', workspaceId: 'ws-1', kind: 'merge_ready', severity: 'info',
+      title: 'Ready to merge: 版本 1.2.3', message: 'Approved by Mira at SHA a1b2c3d4.',
+      taskId: 't-100', acknowledged: false, createdAt: '2026-01-01T00:01:00.000Z',
+    };
+    const other = { ...ready, id: 'a-elsewhere', workspaceId: 'ws-elsewhere', taskId: 't-other' };
+    const notify = (alert: Alert) => store.getState().handleWsEvent({
+      type: 'alert:created', workspaceId: alert.workspaceId, alert, ts: alert.createdAt,
+    });
+    notify(ready);
+    notify(other);
+    expect(store.getState().toasts).toHaveLength(2);
+    expect(store.getState().toasts[0]).toMatchObject({
+      title: '待合并：版本 1.2.3', description: 'Mira 已批准提交 a1b2c3d4。',
+    });
+    const ts = '2026-01-01T00:02:00.000Z';
+    store.getState().handleWsEvent({ type: 'board:updated', workspaceId: ready.workspaceId, reason: 'task_updated',
+      taskId: ready.taskId, ts, task: makeTask({ id: 't-100', status: 'done', mergedSha: 'b'.repeat(40), updatedAt: ts }) as Task });
+    expect(store.getState().toasts.map(t => t.alert?.id)).toEqual([other.id]);
+    const acknowledged = { ...ready, acknowledged: true, acknowledgedAt: ts };
+    store.getState().handleWsEvent({ type: 'alert:updated', workspaceId: ready.workspaceId, alert: acknowledged, ts });
+    notify(ready);
+    expect(store.getState().alerts.find(a => a.id === ready.id)).toEqual(acknowledged);
+    expect(store.getState().workspaceSummaries[ready.workspaceId]?.unackedAlertCount).toBe(0);
+    expect(store.getState().toasts.map(t => t.alert?.id)).toEqual([other.id]);
+    vi.spyOn(apiClient, 'ackAlert').mockResolvedValue({ alert: { ...other, acknowledged: true, acknowledgedAt: ts } });
+    await store.getState().ackAlert(other.id, other.workspaceId);
+    expect(store.getState().toasts).toHaveLength(0);
+    notify({ ...ready, id: 'late-created' });
+    expect(store.getState().workspaceSummaries[ready.workspaceId]?.unackedAlertCount).toBe(0);
+    expect(store.getState().toasts).toHaveLength(0);
+  });
+
   it('dispatches Electron notifications with target for merge_ready, alert kinds, and waiting_input', () => {
     const showNotification = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(globalThis, 'window', {

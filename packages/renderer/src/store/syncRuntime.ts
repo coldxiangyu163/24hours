@@ -592,11 +592,17 @@ export function trimAlertWindow(alerts: readonly Alert[], limit = ALERT_PAGE_SIZ
   return kept;
 }
 
+export function dismissAlertNotices(state: AppState, matches: (alert: Alert) => boolean): void {
+  for (const toast of state.toasts) {
+    if (toast.alert && matches(toast.alert)) state.dismissToast(toast.id);
+  }
+}
+
 export function recordAlertMutation(alert: Alert): boolean {
   const acks = syncState.recentAlertAcks;
-  if (!alert.acknowledged) acks.delete(alert.id);
-  else {
-    if (acks.has(alert.id)) return false;
+  // Acknowledgements are final for this ID. Later occurrences get new IDs.
+  if (acks.has(alert.id)) return false;
+  if (alert.acknowledged) {
     acks.add(alert.id);
     if (acks.size > 500) acks.delete(acks.values().next().value!);
   }

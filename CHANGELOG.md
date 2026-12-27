@@ -47,6 +47,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Clear superseded merge prompts and acknowledged alert notices, including across windows. Ready-to-merge notices use the selected language, identify the project and open the matching task.
+
 - Preserve fonts, icons, styles and package resolution when the source checkout path contains a URL fragment delimiter. Web, Electron and Vitest use the same temporary path handling.
 
 - Link workspace commands during a clean dependency install. The source launchers use their own build and report a missing build before the CLI or daemon runs.

@@ -150,6 +150,12 @@ export const COMMON_ZH_CN: Record<keyof typeof COMMON_EN, string> = {
   'notif.paneBlockedTitle': '{name} 已阻塞',
   'notif.paneBlockedFallbackBody': '终端处于阻塞状态，需要你介入处理。',
   'notif.readyToMergeTitle': '待合并：{task}',
+  'notif.approved': '{name} 已批准提交 {sha}。',
+  'notif.approvedBy': '{name} 已批准此次修改。',
+  'notif.direct': '{name} 已直接验收提交 {sha}。',
+  'notif.advisor': '顾问 {name} 已确认提交 {sha} 的评审与校验结果。',
+  'notif.requirementMet': '提交 {sha} 的追加要求已处理。',
+  'notif.gateReady': '提交 {sha} 已满足自适应合并条件。',
   'notif.readyToMergeFallbackBody': '校验与评审已通过 — 可执行本地合并。',
 
   // Toasts — Service & Local CLIs (appStore.ts)
