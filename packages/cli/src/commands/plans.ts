@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, matchesStepPreview, parseOrderJson, parseWorkPlan, stripAnsi, summarizePlanEvidence, validOrderId,
-  type PlanEvidence, type PlanReceipt, type PlanStepPreview,
+  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, matchesStepPreview, orderProgress, parseOrderJson, parseWorkPlan, stripAnsi, summarizePlanEvidence, validOrderId,
+  type OrderReceipt, type PlanEvidence, type PlanReceipt, type PlanStepPreview,
 } from '@24hours/shared';
 import { CliUsageError, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
@@ -29,6 +29,21 @@ function formatNext(preview: PlanStepPreview) {
   ].map(clean).join('\n');
 }
 
+function reviewStatus(order: OrderReceipt) {
+  const progress = orderProgress(order);
+  const waiting = order.waitingFor ? [order.waitingFor.name] :
+    order.next === 'await_advisor' && order.synthesis ? [order.synthesis.member.name] :
+      order.next === 'await_independent_review' ? order.reviewers.filter(v => !v.decision).map(v => v.member.name) : [];
+  return [
+    'Current approvals: ' + progress.approved + '/' + progress.reviews +
+      (progress.requirements ? ' · requirements covered: ' + progress.covered + '/' + progress.requirements : ''),
+    ...(order.candidateSha && order.currentHeadSha && order.currentHeadSha !== order.candidateSha
+      ? ['Working commit changed: ' + order.currentHeadSha] : []),
+    ...(waiting.length ? ['Waiting for: ' + waiting.join(', ')] : []),
+    ...(!order.merged ? ['Next: ' + order.next] : []),
+  ];
+}
+
 function formatEvidence(data: PlanEvidence, summary: NonNullable<ReturnType<typeof summarizePlanEvidence>>) {
   const { plan, orders, target } = data;
   return [
@@ -39,6 +54,7 @@ function formatEvidence(data: PlanEvidence, summary: NonNullable<ReturnType<type
     ...orders.flatMap(o => [
       o.externalId + ' · ' + o.status + ' · ' + o.owner.name + ' · attempt ' + o.attempt,
       'Input ' + o.baseSha + ' → candidate ' + (o.candidateSha ?? 'none') + ' → merge ' + (o.mergeReceipt?.mergedSha ?? 'none'),
+      ...reviewStatus(o),
       ...(o.execution?.summary ? ['Result: ' + o.execution.summary] : []),
       ...o.acceptance.map(c => c.outcome + ' · ' + c.checkId + ' · ' + c.description),
       ...o.risks.map(r => 'Risk: ' + r), ...o.blockers.map(b => 'Blocked: ' + b),

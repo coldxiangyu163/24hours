@@ -1,4 +1,4 @@
-import { DELIVERY_RECORD_PAGE_SIZE, summarizePlan } from '@24hours/shared';
+import { orderProgress, DELIVERY_RECORD_PAGE_SIZE, summarizePlan } from '@24hours/shared';
 import type { DeliveryItem, DeliveryMerge, DeliveryOverview, DeliveryPlan, DeliveryRecords, OrderReceipt, WorkspaceConfig } from '@24hours/shared';
 import { patrolSignals } from '../patrolEngine.js';
 import { buildWorkspaceDigest } from '../digest.js';
@@ -25,9 +25,8 @@ function summarizeOrder(r: OrderReceipt): DeliveryItem {
   return {
     externalId: r.externalId, taskId: r.taskId, taskNumber: r.taskNumber, owner: r.owner, goal: r.goal, plan: r.plan,
     status: r.status, waitingFor: r.waitingFor, next: r.next, blockers: r.blockers, candidateSha: r.candidateSha, accepted: r.accepted,
-    acceptedAt: r.acceptedAt, attempt: r.attempt, maxAttempts: r.maxAttempts, attemptId: r.attemptId,
-    checks: r.acceptance.length, passed: r.acceptance.filter(c => c.outcome === 'passed').length,
-    reviews: r.reviewers.length, approved: r.reviewers.filter(v => v.decision === 'approved' && v.headSha === r.candidateSha).length,
+    currentHeadSha: r.currentHeadSha, acceptedAt: r.acceptedAt, attempt: r.attempt, maxAttempts: r.maxAttempts, attemptId: r.attemptId,
+    ...orderProgress(r),
     risks: r.risks.length, riskPreview: excerpt(r.risks[0], 160), summary: excerpt(r.execution?.summary, 320),
   };
 }

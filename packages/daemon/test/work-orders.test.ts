@@ -208,7 +208,8 @@ describe('bounded external work orders', () => {
     rmSync(join(f.repo, 'unexpected.txt'));
     const advanced = commit(checkout, 'fixed version two');
     expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'blocked', blockers: expect.arrayContaining(['ORDER_HEAD_CHANGED']) }]);
-    expect((await readDelivery()).orders).toMatchObject([{ accepted: false, status: 'blocked', passed: 0 }]);
+    expect((await readDelivery()).orders).toMatchObject([{ accepted: false, status: 'blocked', passed: 0,
+      approved: 0, candidateSha: headSha, currentHeadSha: advanced }]);
     expect(await f.show()).toMatchObject({ status: 'blocked', currentHeadSha: advanced, accepted: false, acceptance: [{ outcome: 'unknown' }] });
     const result = await f.call(API_ROUTES.task(f.ws.id, next.taskId) + '/merge', {
       strategy: 'ff-only', expectedHeadSha: advanced, expectedTargetBranch: 'main', expectedTargetSha: f.order.baseSha, confirmHumanApproval: true,
@@ -1349,6 +1350,8 @@ describe('separate synthesis and review roles', () => {
       waitingFor: { paneId: f.advisor.id, role: 'advisor', reason: 'stopped' },
       reviewers: [{ decision: 'approved' }, { decision: 'approved' }],
       synthesis: { member: { paneId: f.advisor.id }, delivery: { status: 'queued' } } });
+    const home = async () => (await f.call<DeliveryOverview>(API_ROUTES.delivery(f.ws.id))).data;
+    expect((await home()).orders).toMatchObject([{ approved: 2, reviews: 3, accepted: false }]);
     expect((await f.review(b!)).data.synthesis?.delivery.id).toBe(second.data.synthesis?.delivery.id);
     const prompt = f.store.getHandoff(second.data.synthesis!.delivery.id!)!;
     expect(prompt.message).toContain('orders review ' + f.order.externalId);
@@ -1363,6 +1366,7 @@ describe('separate synthesis and review roles', () => {
     const approved = (await f.review(f.advisor.id)).data;
     expect(approved).toMatchObject({ accepted: true, status: 'accepted', merged: false,
       synthesis: { decision: 'approved', headSha: f.headSha } });
+    expect((await home()).orders).toMatchObject([{ approved: 3, reviews: 3, accepted: true }]);
   });
 
   it('routes a negative independent vote to repair without a generic Advisor wake or override', async () => {

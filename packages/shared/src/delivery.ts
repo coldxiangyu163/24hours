@@ -6,13 +6,15 @@ import type { PlanReceipt, WorkPlan } from './workPlans.js';
 
 export type DeliveryItem = Pick<OrderReceipt,
   'taskId' | 'externalId' | 'taskNumber' | 'owner' | 'goal' | 'plan' | 'status' | 'waitingFor' | 'next' | 'blockers' |
-  'candidateSha' | 'accepted' | 'acceptedAt' | 'attempt' | 'maxAttempts' | 'attemptId'> & {
+  'candidateSha' | 'currentHeadSha' | 'accepted' | 'acceptedAt' | 'attempt' | 'maxAttempts' | 'attemptId'> & {
   risks: number;
   riskPreview?: string;
   checks: number;
   passed: number;
   reviews: number;
   approved: number;
+  requirements?: number;
+  covered?: number;
   summary?: string;
 };
 

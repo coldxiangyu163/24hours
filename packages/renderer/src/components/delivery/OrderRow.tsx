@@ -9,6 +9,7 @@ export function OrderRow({ order, open, record = false }: {
 }) {
   const { t } = useI18n();
   const issue = needsOrderDecision(order);
+  const changed = !!order.candidateSha && !!order.currentHeadSha && order.candidateSha !== order.currentHeadSha && !order.mergedSha;
   const Icon = order.status === 'merged' ? GitMerge : order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
   return <button type="button" className={row + ' @max-[24rem]:gap-2 @max-[24rem]:px-3'} disabled={order.removed} onClick={open}
     data-testid={record ? 'record-order-' + order.externalId : 'delivery-order-' + order.taskId}>
@@ -26,11 +27,17 @@ export function OrderRow({ order, open, record = false }: {
       <span className={'flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ' + small}>
         {record && <code>{order.externalId}</code>}
         <span>#{order.taskNumber} · {order.owner.name}</span>
-        {order.candidateSha && <code title={order.candidateSha}>{order.candidateSha.slice(0, 8)}</code>}
+        {order.candidateSha && <span>{changed && t('order.priorVersion') + ' '}
+          <code title={order.candidateSha}>{order.candidateSha.slice(0, 8)}</code>
+        </span>}
+        {changed && <span className={amber}>{t('order.actual')} <code title={order.currentHeadSha}>{order.currentHeadSha!.slice(0, 8)}</code></span>}
         {order.mergedSha && order.mergedSha !== order.candidateSha &&
           <code title={order.mergedSha}>→ {order.mergedSha.slice(0, 8)}</code>}
         <span>{t('order.home.passed', { passed: order.passed, total: order.checks })}</span>
         <span>{t('order.home.reviewed', { passed: order.approved, total: order.reviews })}</span>
+        {!!order.requirements && <span className={order.covered === order.requirements ? undefined : amber}>
+          {t('plan.evidence.requirements', { covered: order.covered ?? 0, total: order.requirements })}
+        </span>}
       </span>
       {!!order.risks && <span className={'line-clamp-2 text-[0.6875rem] leading-relaxed ' + amber}>
         {t('order.home.risks', { n: order.risks })}{order.riskPreview && ' · ' + order.riskPreview}

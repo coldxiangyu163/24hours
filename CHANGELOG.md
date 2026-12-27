@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Count only current approvals across Delivery, task details and plan exports. Include the required Advisor decision, identify pending reviewers and show whether additional requirements cover the current commit. Short summaries omit feedback and review text.
 - Reject measurement inputs that would round to a different decimal value. Unrepresentable observations stay unconfirmed and cannot trigger a review or count as a pass.
 - Reserve a plan and create its first task atomically. Concurrent imports and confirmations resolve to the same task even when the first request changes queue availability.
 - Reject a temporary merge index changed during checkout and require integrated work order files to match the reviewed tree. The studio checkers accept `--repo` for independent checks against local Git objects, including candidate scope, test files, merge parents and current checkout state.

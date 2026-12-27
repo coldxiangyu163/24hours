@@ -174,7 +174,8 @@ export async function readOrderReceipt(
     blockers.add('ORDER_GIT_UNKNOWN');
   }
   const requirements = task ? getTaskUserFeedback(task).map(entry => ({
-    id: entry.id, text: entry.text, kind: entry.kind, headSha: entry.resolution?.headSha, evidence: entry.resolution?.evidence,
+    id: entry.id, text: entry.text, kind: entry.kind, headSha: entry.resolution?.headSha,
+    conclusion: entry.resolution?.conclusion, evidence: entry.resolution?.evidence,
     covered: isUserFeedbackResolutionCoveringHead(entry, merged ? candidate : currentHeadSha),
   })) : [];
   if (merged && (!measurementsPassed(contract, current.measurements, candidate!) ||

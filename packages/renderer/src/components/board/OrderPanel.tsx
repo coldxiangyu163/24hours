@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Circle, CircleAlert, FileCode2, GitBranch, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { canReceiveTaskPrompt, fullOrderSha, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
+import { canReceiveTaskPrompt, currentOrderApproval, orderProgress, fullOrderSha, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { orderNext } from '../../utils/delivery';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
@@ -176,9 +176,8 @@ function Measurement({ data }: { data: OrderMeasurement }) {
 
 function Evidence({ receipt }: { receipt: OrderReceipt }) {
   const { t } = useI18n();
-  const passed = receipt.acceptance.filter(item => item.outcome === 'passed').length;
+  const { passed, approved, reviews } = orderProgress(receipt);
   const earlier = !receipt.merged && !!receipt.candidateSha && receipt.candidateSha !== receipt.currentHeadSha;
-  const reviews = receipt.reviewers.filter(v => v.decision === 'approved' && v.headSha === receipt.candidateSha).length;
   const details = 'group flex cursor-pointer list-none items-center gap-1.5 rounded py-2.5 font-medium text-[var(--text-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--accent-fg)]';
   return (
     <div className="divide-y divide-[var(--border-subtle)]">
@@ -200,12 +199,12 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
       </section>
       <section className="space-y-2.5 py-3">
         <h4 className={row + ' font-medium text-[var(--text-primary)]'}>
-          {t('order.review')}{earlier && <span className={amber}>{t('order.priorVersion')}</span>}<span className={'ml-auto tabular-nums ' + quiet}>{reviews}/{receipt.reviewers.length}</span>
+          {t(receipt.synthesis ? 'order.allApprovals' : 'order.review')}{earlier && <span className={amber}>{t('order.priorVersion')}</span>}<span className={'ml-auto tabular-nums ' + quiet}>{approved}/{reviews}</span>
         </h4>
         {(receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).map(v => <div key={v.member.paneId} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5">
           {receipt.synthesis === v && <h4 className="col-span-full mb-1 border-t border-[var(--border-subtle)] pt-3 font-medium text-[var(--text-primary)]">{t('order.synthesis')}</h4>}
           <div className={row}><span className="font-medium">{v.member.name}</span>
-            <span className={earlier ? quiet : v.decision === 'approved' ? green : v.decision ? amber : quiet}>
+            <span className={earlier ? quiet : currentOrderApproval(receipt, v) ? green : v.decision ? amber : quiet}>
               {t(v.decision === 'approved' ? 'order.verdictApproved' : v.decision === 'changes_requested' ? 'order.changesRequested' :
                 v.decision === 'escalated' ? 'order.escalated' : `order.delivery.${v.delivery.status}`)}
             </span>

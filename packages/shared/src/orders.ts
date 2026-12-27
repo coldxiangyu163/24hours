@@ -184,7 +184,7 @@ export interface OrderReceipt {
   acceptance: (OrderCriterion & { outcome: 'passed' | 'failed' | 'unknown' })[];
   measurements: OrderMeasurement[];
   appliedRules?: AppliedRule[];
-  requirements: { id: string; kind: UserFeedbackKind; text: string; covered: boolean; headSha?: string; evidence?: string }[];
+  requirements: { id: string; kind: UserFeedbackKind; text: string; covered: boolean; headSha?: string; conclusion?: string; evidence?: string }[];
   artifacts: OrderFile[];
   scopeViolations?: string[];
   risks: string[];
@@ -241,6 +241,26 @@ export function matchesOrder(value: OrderReceipt | undefined, workspaceId: strin
         (value.candidateTreeSha === undefined && value.mergeReceipt.checks?.treeSha === undefined ||
           fullOrderSha(value.candidateTreeSha) && value.mergeReceipt.checks?.treeSha === value.candidateTreeSha)
         : value.currentHeadSha === value.candidateSha)));
+}
+
+export function currentOrderApproval(
+  order: Pick<OrderReceipt, 'merged' | 'candidateSha' | 'currentHeadSha'>, vote: OrderVote,
+) {
+  return vote.decision === 'approved' && vote.delivery?.status === 'delivered' && fullOrderSha(vote.headSha) &&
+    vote.headSha === order.candidateSha && (order.merged || vote.headSha === order.currentHeadSha);
+}
+
+export function orderProgress(order: OrderReceipt) {
+  const votes = order.synthesis ? [...order.reviewers, order.synthesis] : order.reviewers;
+  const requirements = order.requirements.filter(q => q.kind === 'requirement');
+  return {
+    checks: order.acceptance.length,
+    passed: order.acceptance.filter(c => c.outcome === 'passed').length,
+    reviews: votes.length,
+    approved: votes.filter(v => currentOrderApproval(order, v)).length,
+    requirements: requirements.length,
+    covered: requirements.filter(q => q.covered).length,
+  };
 }
 
 export function orderId(task: Pick<Task, 'metadata'>): string | undefined {

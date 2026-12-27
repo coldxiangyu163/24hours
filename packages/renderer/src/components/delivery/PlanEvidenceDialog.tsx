@@ -1,63 +1,22 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, ChevronRight, CircleAlert, GitMerge, RefreshCw, X } from 'lucide-react';
-import { summarizePlanEvidence, type OrderReceipt, type PlanEvidence, type PlanReceipt } from '@24hours/shared';
+import { currentOrderApproval, summarizePlanEvidence, type OrderReceipt, type PlanEvidence } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
+import { brief, coverage, statusText, targetLabel, type Step, type Summary } from './planEvidenceText';
 import { amber, green, outline, small, soft } from './styles';
-
-type Summary = NonNullable<ReturnType<typeof summarizePlanEvidence>>;
-type Step = PlanReceipt['steps'][number];
-type Translate = ReturnType<typeof useI18n>['t'];
-
-function statusText(t: Translate, step: Step, order?: OrderReceipt) {
-  if (order?.merged && !order.accepted) return t('plan.evidence.unverified');
-  if (step.status === 'pending') return t('plan.evidence.pending');
-  if (step.status === 'eligible') return t('order.home.planReady');
-  return t(`order.status.${step.status}`);
-}
-
-function coverage(t: Translate, order: OrderReceipt) {
-  const reviews = order.synthesis ? [...order.reviewers, order.synthesis] : order.reviewers;
-  return [
-    t('order.home.passed', { passed: order.acceptance.filter(c => c.outcome === 'passed').length, total: order.acceptance.length }),
-    t('order.home.reviewed', { passed: reviews.filter(r => r.decision === 'approved' && r.headSha === order.candidateSha).length, total: reviews.length }),
-  ].join(' · ');
-}
-
-function targetLabel(t: Translate, summary: Summary) {
-  return summary.target === 'aligned' && !summary.complete ? t('plan.evidence.partial') : t(`plan.evidence.${summary.target}`);
-}
-
-function brief(t: Translate, data: PlanEvidence, summary: Summary) {
-  const { plan, target, orders } = data;
-  return [
-    plan.goal + ' · ' + plan.externalId, t('plan.evidence.at', { time: data.observedAt }),
-    t('plan.evidence.progress', { merged: summary.merged, total: summary.total }),
-    ...(summary.resultSha ? [t('plan.evidence.result') + ' · ' + summary.resultSha] : []),
-    t('plan.evidence.current') + ' · ' + plan.targetBranch + ' · ' + (target.sha ?? t('order.unknown')),
-    targetLabel(t, summary), '',
-    ...plan.steps.flatMap((step, i) => {
-      const order = orders[i];
-      const label = (i + 1) + '. ' + step.goal + ' · ' + step.externalId + ' · ' + statusText(t, step, order);
-      if (!order) return [label];
-      return [label, order.owner.name + ' · ' + coverage(t, order),
-        t('plan.evidence.input') + ' · ' + order.baseSha,
-        ...(step.candidateSha ? [t('plan.evidence.candidate') + ' · ' + step.candidateSha] : []),
-        ...(step.mergedSha ? [t('plan.evidence.merge') + ' · ' + step.mergedSha] : []),
-        ...order.risks.map(r => t('order.risks') + ' · ' + r)];
-    }),
-  ].join('\n');
-}
 
 function EvidenceStep({ step, order, index, openTask }: {
   step: Step; order?: OrderReceipt; index: number; openTask: (taskId: string) => void;
 }) {
   const { t } = useI18n();
   const verified = order?.merged && order.accepted;
+  const changedHead = order?.currentHeadSha && step.candidateSha && order.currentHeadSha !== step.candidateSha;
+  const requirements = order?.requirements.filter(r => r.kind === 'requirement') ?? [];
   const warn = order && (order.merged && !order.accepted || ['unknown', 'rework', 'blocked'].includes(order.status));
   const state = statusText(t, step, order);
   const votes = order && (order.synthesis ? [...order.reviewers, order.synthesis] : order.reviewers);
@@ -73,7 +32,8 @@ function EvidenceStep({ step, order, index, openTask }: {
           </span>
           {order && <span className={'block ' + small}>{order.owner.name} · {coverage(t, order)}</span>}
           {step.candidateSha && <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.6875rem]">
-            <span>{t('plan.evidence.candidate')} <code>{step.candidateSha.slice(0, 8)}</code></span>
+            <span>{t(changedHead ? 'order.priorVersion' : 'plan.evidence.candidate')} <code>{step.candidateSha.slice(0, 8)}</code></span>
+            {changedHead && <span className={amber}>{t('order.actual')} <code>{order.currentHeadSha!.slice(0, 8)}</code></span>}
             {step.mergedSha && <><GitMerge className="size-3" aria-hidden /><span>{t('plan.evidence.merge')} <code>{step.mergedSha.slice(0, 8)}</code></span></>}
           </span>}
           {!!order?.risks.length && <span className={'block ' + amber}>{t('order.home.risks', { n: order.risks.length })} · {order.risks[0]}</span>}
@@ -93,20 +53,47 @@ function EvidenceStep({ step, order, index, openTask }: {
           <dl className="grid gap-x-2 gap-y-1 @[23rem]:grid-cols-[auto_minmax(0,1fr)]">
             <dt className={small}>{t('plan.evidence.input')}</dt><dd><code>{order.baseSha}</code></dd>
             {step.candidateSha && <><dt className={small}>{t('plan.evidence.candidate')}</dt><dd><code>{step.candidateSha}</code></dd></>}
+            {changedHead && <><dt className={small}>{t('order.actual')}</dt><dd className={amber}><code>{order.currentHeadSha}</code></dd></>}
             {step.mergedSha && <><dt className={small}>{t('plan.evidence.merge')}</dt><dd><code>{step.mergedSha}</code></dd></>}
           </dl>
-          {order.acceptance.map(c => {
-            const measure = order.measurements?.find(m => m.criterionId === c.id);
-            return <div key={c.id}><span className={c.outcome === 'passed' ? green : amber}>
-              {t(c.outcome === 'passed' ? 'order.passed' : c.outcome === 'failed' ? 'order.failed' : 'order.unknown')}</span>
-              {' · '}{c.description} <code className={small}>{c.checkId}</code>
-              {measure && <p>{measure.metric.key} · {measure.baseline ?? '—'} → {measure.candidate ?? '—'} {measure.metric.unit}</p>}
-            </div>;
-          })}
-          {votes?.map(v => <p key={v.member.paneId}>{v.member.name} · {v.decision === 'approved' && v.headSha === step.candidateSha
-            ? t('order.verdictApproved') : v.decision === 'changes_requested' ? t('order.changesRequested') : t('order.unknown')}
-            {v.summary && <> · {v.summary}</>}</p>)}
-          {!!order.artifacts.length && <p>{t('order.artifacts')} · <code>{order.artifacts.map(f => f.path).join(', ')}</code></p>}
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
+            <h4 className={small}>{t('order.criteria')}</h4>
+            {order.acceptance.map(c => {
+              const measure = order.measurements?.find(m => m.criterionId === c.id);
+              return <div key={c.id}>
+                <p><span className={c.outcome === 'passed' ? green : amber}>{t(c.outcome === 'passed'
+                  ? 'order.passed' : c.outcome === 'failed' ? 'order.failed' : 'order.unknown')}</span> · {c.description}</p>
+                <p className={small}><code>{c.checkId}</code>{measure &&
+                  <> · {measure.metric.key} · <span className="font-medium tabular-nums text-[var(--text-primary)]">
+                    {measure.baseline ?? '—'} → {measure.candidate ?? '—'} {measure.metric.unit}
+                  </span> · {measure.metric.comparison === 'at_most' ? '≤' : '≥'} {measure.metric.target}</>}</p>
+              </div>;
+            })}
+          </div>
+          {!!requirements.length && <div data-testid="evidence-requirements" className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
+            <h4 className={small}>{t('order.requirements')}</h4>
+            {requirements.map(r => <div key={r.id} className="space-y-0.5">
+              <p className="whitespace-pre-wrap text-[var(--text-primary)]">{r.text}</p>
+              <p className={r.covered ? green : amber}>{t(r.covered ? 'plan.evidence.covered' : 'plan.evidence.missing')}
+                {r.headSha && <> · {!r.covered && t('order.priorVersion') + ' '}<code title={r.headSha}>{r.headSha.slice(0, 8)}</code></>}
+              </p>
+              {r.covered && r.conclusion && <p className="whitespace-pre-wrap">{r.conclusion}</p>}
+              {r.covered && r.evidence && <p className="whitespace-pre-wrap">{r.evidence}</p>}
+            </div>)}
+          </div>}
+          <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+            <h4 className={small}>{t('order.review')}</h4>
+            {votes?.map(v => <p key={v.member.paneId}>{v.member.name} · {currentOrderApproval(order, v)
+              ? t('order.verdictApproved') : v.decision === 'approved' && changedHead ? t('plan.evidence.history')
+              : v.decision === 'changes_requested' ? t('order.changesRequested') : v.decision === 'escalated'
+              ? t('order.escalated') : t('order.unknown')}
+              {v.headSha && <> · <code title={v.headSha}>{v.headSha.slice(0, 8)}</code></>}
+              {v.summary && <> · {v.summary}</>}</p>)}
+          </div>
+          {!!order.artifacts.length && <div className="border-t border-[var(--border-subtle)] pt-2">
+            <h4 className={small}>{t('order.artifacts')}</h4>
+            {order.artifacts.map(file => <code key={file.path} className="block">{file.path}</code>)}
+          </div>}
           {order.risks.slice(1).map((risk, i) => <p key={i} className={amber}>{risk}</p>)}
         </>}
       </div>
@@ -183,7 +170,7 @@ export function PlanEvidenceDialog({ workspaceId, id, onClose, openTask }: {
               {t('plan.evidence.progress', { merged: summary.merged, total: summary.total })}
             </div>
             <p className={current ? green : amber} data-testid="plan-target-state">
-              <code>{data.plan.targetBranch}</code> · {targetLabel(t, summary)}
+              <code>{data.plan.targetBranch}</code> · {targetLabel(t, summary, data)}
             </p>
             {result && <div className="flex items-center gap-2">
               <span className="min-w-0 flex-1"><span className={small}>{t(summary.complete ? 'plan.evidence.result' : 'plan.evidence.latest')}</span>

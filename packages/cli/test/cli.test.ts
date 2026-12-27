@@ -4966,6 +4966,23 @@ it('checks a plan without importing, pins its next step and rejects missing or s
             participants: [{ id: 'dev', role: 'dev', name: 'Lin' }, { id: 'review', role: 'review', name: 'Mira' }],
             checks: [{ id: 'fix', name: 'Required', optional: false }] });
         }
+        if (path.endsWith('/held/evidence')) {
+          const candidateSha = 'a'.repeat(40);
+          const step = { ...input.steps[0]!, taskId: 'task', status: 'blocked', baseSha, candidateSha, ownerPaneId: 'dev' };
+          const blockers = ['ORDER_HEAD_CHANGED'];
+          const observedAt = '2026-01-01T00:00:00.000Z';
+          return Response.json({ schema: '24hours.plan-evidence.v1', observedAt,
+            plan: { ...plan, externalId: 'held', status: 'blocked', nextStepId: undefined,
+              activeStepId: step.externalId, steps: [step], blockers }, target: { sha: baseSha, checkedOutBranch: 'main', dirty: false },
+            orders: [{ ...step, schema: '24hours.receipt.v1', observedAt, executor: '24hours', workspaceId: 'workspace',
+              plan: { externalId: 'held', goal: plan.goal, dependsOn: [] }, targetBranch: 'main', blockers,
+              currentHeadSha: 'b'.repeat(40), owner: { name: 'Lin', paneId: 'dev' }, attempt: 1, attemptId: 'attempt',
+              status: 'blocked', next: 'inspect_candidate', actions: [], accepted: false, merged: false,
+              reviewers: [{ member: { paneId: 'review' }, delivery: { status: 'delivered' }, decision: 'approved', headSha: candidateSha }],
+              requirements: [{ kind: 'requirement', text: 'Private request', covered: false }], artifacts: [], risks: [], history: [],
+            }],
+          });
+        }
         if (path.endsWith('/evidence')) return Response.json({ schema: '24hours.plan-evidence.v1', plan,
           observedAt: '2026-01-01T00:00:00.000Z', orders: [], target: { sha: baseSha, checkedOutBranch: 'main', dirty: false } });
         return Response.json(plan);
@@ -5019,6 +5036,10 @@ it('checks a plan without importing, pins its next step and rejects missing or s
     expect(calls.slice(10).every(c => c.method === 'GET' && !c.body)).toBe(true);
     expect((await run('next', 'other')).code).toBe(1);
     expect((await run('evidence', 'other')).code).toBe(1);
+    const held = (await run('evidence', 'held')).text;
+    expect(held).toContain('Current approvals: 0/1 · requirements covered: 0/1');
+    expect(held).toContain('Working commit changed: ' + 'b'.repeat(40));
+    expect(held).not.toContain('Private request');
     const advance = ['advance', externalId, 'studio.fix', '--sha', baseSha];
     expect((await run(...advance, '--preview-stamp', preview.stamp)).code).toBe(2);
     expect((await run(...advance, '--plan-version', '2', '--preview-stamp', 'short')).code).toBe(2);
