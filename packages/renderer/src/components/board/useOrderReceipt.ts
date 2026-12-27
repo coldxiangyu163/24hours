@@ -1,29 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fullOrderSha, RECEIPT_SCHEMA, type OrderReceipt } from '@24hours/shared';
+import { matchesOrder, type OrderReceipt } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useAppStore } from '../../store/appStore';
 
 type Request = Parameters<typeof apiClient.manageOrder>[2];
 type View = { receipt?: OrderReceipt; error?: boolean; loading: boolean };
-
-export function matchesOrder(value: OrderReceipt | undefined, workspaceId: string, taskId: string, id: string): value is OrderReceipt {
-  return value?.schema === RECEIPT_SCHEMA && value.workspaceId === workspaceId && value.taskId === taskId &&
-    value.externalId === id && value.executor === '24hours' && !!value.attemptId && !!value.owner?.paneId &&
-    (!value.pendingBaseSha || (fullOrderSha(value.pendingBaseSha) && value.pendingBaseSha !== value.baseSha && !value.plan)) &&
-    (!value.baseChanges || Array.isArray(value.baseChanges) && value.baseChanges.every((change, i) =>
-      fullOrderSha(change?.fromSha) && fullOrderSha(change.toSha) && typeof change.reason === 'string' &&
-      change.toSha === (value.baseChanges?.[i + 1]?.fromSha ?? value.baseSha))) &&
-    Array.isArray(value.actions) && Array.isArray(value.reviewers) && Array.isArray(value.acceptance) &&
-    Array.isArray(value.artifacts) && Array.isArray(value.risks) && Array.isArray(value.history) &&
-    Array.isArray(value.requirements) && Array.isArray(value.blockers) && Array.isArray(value.allowedPaths) &&
-    (value.status !== 'accepted' || value.accepted && !value.merged) && (value.status !== 'merged' || value.merged) &&
-    (!value.accepted || !!(fullOrderSha(value.candidateSha) && value.execution?.headSha === value.candidateSha &&
-      value.verification?.passed && value.verification.headSha === value.candidateSha && !value.blockers.length &&
-      (!value.synthesis || value.synthesis.decision === 'approved' && value.synthesis.headSha === value.candidateSha) &&
-      value.reviewers.length > 0 && value.reviewers.every(r => r.decision === 'approved' && r.headSha === value.candidateSha) &&
-      (value.merged ? value.mergeReceipt?.headSha === value.candidateSha : value.currentHeadSha === value.candidateSha)));
-}
 
 export function useOrderReceipt(workspaceId: string, taskId: string, id: string) {
   const machine = useAppStore(s => s.activeMachineId);

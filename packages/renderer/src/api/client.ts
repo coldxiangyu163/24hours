@@ -5,7 +5,7 @@ import {
   type DeliveryRecords,
   auditPageQuery, type DeliveryAudit, type DeliveryAuditPage,
   type IntakeResult,
-  type PlanReceipt, type PlanStepPreview,
+  type PlanReceipt, type PlanStepPreview, type PlanEvidence,
   type ProjectNote,
   type ProjectNoteInput,
   type ResourceReport,
@@ -763,6 +763,12 @@ export class DaemonApiClient {
     const timeout = AbortSignal.timeout(15_000);
     return this.request(API_ROUTES.plan(workspaceId, id), {
       cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  }
+
+  getPlanEvidence(workspaceId: string, id: string, signal: AbortSignal): Promise<PlanEvidence> {
+    return this.request(API_ROUTES.plan(workspaceId, id) + '/evidence', {
+      cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
     });
   }
 

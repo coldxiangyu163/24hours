@@ -1,28 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { GitBranch, RefreshCw } from 'lucide-react';
 import {
-  fullOrderSha, isRecord, parseWorkOrder, validOrderPath, type DeliveryPlan, type PlanStepPreview,
+  isRecord, matchesStepPreview, validOrderPath, type DeliveryPlan, type PlanStepPreview,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { CopyButton } from '../common/CopyButton';
 import { StepDetails } from './StepDetails';
 import { amber, outline, primary, small } from './styles';
-
-function matchesStep(value: PlanStepPreview, workspaceId: string, plan: DeliveryPlan) {
-  if (value?.workspaceId !== workspaceId || value.planId !== plan.externalId || value.stage !== 'preview' ||
-      value.controlVersion !== (plan.controlVersion ?? 0) || typeof value.waiting !== 'boolean' ||
-      !/^[a-f0-9]{64}$/.test(value.stamp) || !value.targetBranch || !Array.isArray(value.participants) ||
-      !Array.isArray(value.checks)) return false;
-  const step = parseWorkOrder(value.document);
-  const hasMember = (id: string, role: string) => value.participants!.some(p => p.id === id && p.role === role);
-  return step.externalId === plan.nextStepId && step.baseSha === plan.expectedBaseSha &&
-    hasMember(step.developerPaneId, 'dev') && step.reviewerPaneIds.every(id => hasMember(id, 'review')) &&
-    (!step.advisorPaneId || hasMember(step.advisorPaneId, 'advisor')) &&
-    step.acceptance.every(c => value.checks!.some(q => q.id === c.checkId && !q.optional) &&
-      (c.metric?.testFiles ?? []).every(path => value.controls?.some(item => item.orderId === step.externalId &&
-        item.criterionId === c.id && item.path === path && fullOrderSha(item.blob))));
-}
 
 export function PlanStepConfirmation({ workspaceId, plan, onCancel, onConfirm }: {
   workspaceId: string;
@@ -67,7 +52,7 @@ export function PlanStepConfirmation({ workspaceId, plan, onCancel, onConfirm }:
     setPreview(undefined);
     void apiClient.getNextPlanStep(workspaceId, externalId, controller.signal).then(value => {
       if (controller.signal.aborted) return;
-      if (!matchesStep(value, workspaceId, plan)) throw new Error('STEP_CHANGED');
+      if (!matchesStepPreview(value, workspaceId, plan.externalId, plan)) throw new Error('STEP_CHANGED');
       setPreview(value);
     }).catch(error => {
       if (controller.signal.aborted) return;

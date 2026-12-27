@@ -115,7 +115,8 @@ export function mergeAuditProof(
   const mismatch = [submittedSha, verificationSha, task.verifiedSha, task.reviewedSha, ...approvals].some(sha => sha && sha !== candidateSha) ||
     votes.some(v => v.decision && v.decision !== 'approved') || verification?.passed === false;
   const complete = submittedSha && verificationSha && task.verifiedSha && task.reviewedSha &&
-    approvals.length > 0 && approvals.length === votes.length &&
+    orderTransport(store, order, order.current.owner, order.current.assignment).status === 'delivered' &&
+    approvals.length > 0 && approvals.length === votes.length && votes.every(v => v.delivery.status === 'delivered') &&
     measurementsPassed(executionContract(order), order.current.measurements, candidateSha) &&
     !getUnresolvedUserRequirementFeedback(task, candidateSha).length;
   return { actor, candidateSha, mergedSha, submittedSha, verificationSha, approvals, required: votes.length,

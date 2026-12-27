@@ -138,6 +138,26 @@ A pause can still hold a new step while its worktree or initial measurement is b
 
 `pause`, `resume` and `advance` accept the optional `--plan-version` flag. Supply the `controlVersion` from the last read to prevent a delayed request from changing a newer decision. This version advances on each actual pause or resume, even if the target SHA and the next step stay the same. A rejected request requires another read. Do not automatically resend it.
 
+## Verify a whole plan
+
+Open **Delivery evidence** on the plan. Copy the integrated commit, a summary or the JSON bundle. Each row distinguishes the approved candidate from the resulting local merge. Expand a row for measurements, review notes, files and reported risks. Keep the export local. It may include private feedback and review text.
+
+Retain the original plan and independently record the workspace ID and target branch. These examples use `studio.titles` and `main`.
+
+```sh
+24h plans next studio.titles -w "$WORKSPACE_ID" --json
+24h plans evidence studio.titles -w "$WORKSPACE_ID" --json > evidence.json
+node examples/studio/check-plan.mjs plan.json "$WORKSPACE_ID" main < evidence.json
+```
+
+Use the first command only for an eligible step. It never starts work. After approval, take `document.externalId`, `document.baseSha`, `controlVersion` and `stamp` from that same preview. Confirm once. If the response is lost, use the read-only `plans show` and `plans evidence` commands.
+
+```sh
+24h plans advance studio.titles "$STEP_ID" -w "$WORKSPACE_ID" --sha "$BASE_SHA" --plan-version "$VERSION" --preview-stamp "$STAMP"
+```
+
+Keep `check-plan.mjs` and `check-receipt.mjs` together. They require only Node. To reject stale results, pass a previously retained raw evidence file as the fourth argument after the target branch. Exit 0 requires every step and the checkout at capture to match. Exit 2 means work is incomplete, proof is insufficient or the checkout could not be confirmed. Exit 1 signals invalid or inconsistent input. `verified` refers to the recorded integration. `currentAtCapture` additionally requires a clean checkout of the expected branch at the resulting commit. The offline check cannot authenticate a file or detect changes made after capture.
+
 ## Read local team capacity
 
 `24h resources --skill-tag ui --skill-tag typescript --channel personal --json` filters advice by all requested skills and the explicitly named billing boundary. An omitted channel means the report can show members from multiple channels. It does not authorize switching. No candidate is recommended when none qualifies.

@@ -4,6 +4,7 @@ import { projectMemory, remember, reviewNote } from '../../orders/memory.js';
 import { reviewIntake } from '../../orders/intake.js';
 import { deliveryOverview, deliveryRecords } from '../../orders/overview.js';
 import { editResource, resourceReport } from '../../orders/resources.js';
+import { readPlanEvidence } from '../../orders/planEvidence.js';
 import { WorkPlanService } from '../../orders/plans.js';
 import { WorkOrderService } from '../../orders/service.js';
 import type { DaemonRouteContext, WorkspaceRouteContext } from '../context.js';
@@ -90,6 +91,10 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
   if (parts[3] === 'plans') {
     const plan = new WorkPlanService(ctx);
     const id = parts[4];
+    if (method === 'GET' && parts.length === 6 && parts[5] === 'evidence' && validOrderId(id)) {
+      sendJson(res, 200, await readPlanEvidence(ctx, workspace, id), noStoreHeaders);
+      return true;
+    }
     if (method === 'GET' && parts.length === 6 && parts[5] === 'next' && validOrderId(id)) {
       sendJson(res, 200, await plan.previewNext(workspace, id), noStoreHeaders);
       return true;

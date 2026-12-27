@@ -274,7 +274,7 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onP
   // Keep the last non-passing result in place during background reads. Removing
   // the guidance moves the next control away from a click already in progress.
   const replaceStatus = waiting && (state.saving || receipt?.accepted);
-  const issue = receipt && (receipt.waitingFor || ['blocked', 'unknown', 'rework'].includes(receipt.status));
+  const issue = receipt && (receipt.waitingFor || receipt.merged && !receipt.accepted || ['blocked', 'unknown', 'rework'].includes(receipt.status));
   const when = receipt?.observedAt && new Date(receipt.observedAt);
   const time = when && Number.isFinite(when.getTime()) ? when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '';
   return (

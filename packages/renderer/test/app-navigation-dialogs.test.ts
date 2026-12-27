@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeliveryOverview, DeliveryRecords, PlanReceipt, PlanStepPreview, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryOverview, DeliveryRecords, PlanReceipt, PlanEvidence, PlanStepPreview, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -278,6 +278,48 @@ describe('app navigation dialogs on mobile', () => {
     });
     expect(item('plan-recovered')).toBeTruthy();
     expect(host.querySelector('[data-testid="plan-advance-confirm"]')).toBeNull();
+  });
+
+  it('shows a capture only for the requested plan and keeps its export read-only', async () => {
+    const ws = workspace('Release');
+    const sha = 'b'.repeat(40);
+    const id = 'release.docs';
+    const overview = response(ws.id, 24);
+    overview.plans.push({ externalId: id, goal: 'Update the example', expectedBaseSha: sha, completed: 0, total: 1,
+      autoAdvanceOnMerge: false, paused: false, status: 'ready', nextStepId: 'update', blockers: [] });
+    const bundle: PlanEvidence = { schema: '24hours.plan-evidence.v1', orders: [], observedAt: ws.updatedAt,
+      target: { checkedOutBranch: 'main', sha, dirty: false },
+      plan: { schema: '24hours.plan-receipt.v1', externalId: id, goal: 'Update the example', targetBranch: 'main',
+        workspaceId: ws.id, baseSha: sha, expectedBaseSha: sha, paused: false, controlVersion: 0,
+        autoAdvanceOnMerge: false, status: 'ready', blockers: [], nextStepId: 'update', steps: [{
+          externalId: 'update', status: 'eligible', goal: 'Update the example', developerPaneId: 'dev',
+          reviewerPaneIds: ['review'], dependsOn: [], allowedPaths: ['README.md'],
+          acceptance: [{ id: 'c', checkId: 'test', description: 'Check the example' }],
+        }] } };
+    vi.spyOn(apiClient, 'getDelivery').mockResolvedValue(overview);
+    vi.spyOn(apiClient, 'getPlan').mockResolvedValue(bundle.plan);
+    const write = vi.spyOn(apiClient, 'managePlan');
+    const read = vi.spyOn(apiClient, 'getPlanEvidence')
+      .mockResolvedValueOnce({ ...bundle, plan: { ...bundle.plan, workspaceId: 'Other' } })
+      .mockResolvedValue(bundle);
+    await act(async () => {
+      useAppStore.setState({ workspaces: [ws], activeWorkspace: ws, activeWorkspaceId: ws.id, activeView: 'delivery',
+        loadingWorkspaces: false, tasks: [], panes: [], handoffs: [] });
+      await import('../src/components/delivery/DeliveryHome');
+    });
+    await act(async () => item('delivery-plan-' + id).click());
+    await act(async () => item('plan-evidence-' + id).click());
+    const dialog = document.querySelector<HTMLElement>('[data-testid="plan-evidence-dialog"]')!;
+    expect(dialog.querySelector('[role=alert]')).toBeTruthy();
+    expect(dialog.querySelector('[data-testid=copy-plan-json]')).toBeNull();
+    await act(async () => dialog.querySelector<HTMLButtonElement>('[data-testid=evidence-refresh]')!.click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(dialog.textContent).toContain('0 of 1 steps verified and merged');
+    expect(dialog.querySelector('[data-testid=plan-result-sha]')).toBeNull();
+    expect(dialog.querySelector('[data-testid=copy-plan-summary]')).toBeTruthy();
+    expect(write).not.toHaveBeenCalled();
+    press(dialog, 'Escape');
+    expect(document.body.contains(dialog)).toBe(false);
   });
 
   it('recovers an offline plan change from its exact input after reloading without replaying the request', async () => {

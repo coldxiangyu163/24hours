@@ -4950,9 +4950,20 @@ it('checks a plan without importing, pins its next step and rejects missing or s
       fetchImpl: async (url, init) => {
         const path = new URL(String(url)).pathname;
         calls.push({ method: init?.method ?? '', url: path, body: init?.body && JSON.parse(String(init.body)) });
-        return Response.json({ ...input, expectedBaseSha: baseSha, workspaceId: 'workspace',
+        const plan = { ...input, expectedBaseSha: baseSha, workspaceId: 'workspace',
           schema: '24hours.plan-receipt.v1', controlVersion: 2, blockers: [], status: path.endsWith('/check') ? 'preview' : 'ready',
-          targetBranch: 'main', nextStepId: input.steps[0]!.externalId, steps: [{ ...input.steps[0], status: 'eligible' }] });
+          targetBranch: 'main', nextStepId: input.steps[0]!.externalId, steps: [{ ...input.steps[0], status: 'eligible' }] };
+        if (path.endsWith('/next')) {
+          const { dependsOn: _, ...step } = input.steps[0]!;
+          return Response.json({ planId: externalId, workspaceId: 'workspace', targetBranch: 'main', controlVersion: 2,
+            stage: 'preview', waiting: false, stamp: 'a'.repeat(64),
+            document: { schema: '24hours.order.v1', executor: '24hours', ...step, baseSha },
+            participants: [{ id: 'dev', role: 'dev', name: 'Lin' }, { id: 'review', role: 'review', name: 'Mira' }],
+            checks: [{ id: 'fix', name: 'Required', optional: false }] });
+        }
+        if (path.endsWith('/evidence')) return Response.json({ schema: '24hours.plan-evidence.v1', plan,
+          observedAt: '2026-01-01T00:00:00.000Z', orders: [], target: { sha: baseSha, checkedOutBranch: 'main', dirty: false } });
+        return Response.json(plan);
       },
     });
     return { code, text: output.join('\n') };
@@ -4988,6 +4999,19 @@ it('checks a plan without importing, pins its next step and rejects missing or s
     }
     expect((await run('show', externalId, '--plan-version=0')).code).toBe(2);
     expect(calls).toHaveLength(10);
+    const preview = JSON.parse((await run('next', externalId, '--json')).text);
+    expect(preview).toMatchObject({ controlVersion: 2, document: { externalId: 'studio.fix', baseSha } });
+    expect((await run('next', externalId)).text).toContain('Review: Mira (review)');
+    expect((await run('evidence', externalId)).text).toContain('0/1 verified local merges');
+    expect(JSON.parse((await run('evidence', externalId, '--json')).text)).toMatchObject({ plan: { externalId }, orders: [] });
+    expect(calls.slice(10).every(c => c.method === 'GET' && !c.body)).toBe(true);
+    expect((await run('next', 'other')).code).toBe(1);
+    expect((await run('evidence', 'other')).code).toBe(1);
+    const advance = ['advance', externalId, 'studio.fix', '--sha', baseSha];
+    expect((await run(...advance, '--preview-stamp', preview.stamp)).code).toBe(2);
+    expect((await run(...advance, '--plan-version', '2', '--preview-stamp', 'short')).code).toBe(2);
+    expect((await run(...advance, '--plan-version', '2', '--preview-stamp', preview.stamp)).code).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ baseSha, stepId: 'studio.fix', expectedControlVersion: 2, previewStamp: preview.stamp });
     expect((await run('show', 'another-plan')).code).toBe(1);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

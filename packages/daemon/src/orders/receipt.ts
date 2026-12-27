@@ -13,7 +13,7 @@ function classify(
 ): [OrderStatus, string] {
   const { current } = record;
   const { delivery, accepted, merged, blockers, reviewers } = receipt;
-  if (merged) return ['merged', 'archive'];
+  if (merged) return ['merged', accepted ? 'archive' : 'inspect_acceptance'];
   if (blockers.includes('ORDER_RETIRED')) return ['retired', 'inspect_history'];
   if (blockers.includes('MERGE_UNCONFIRMED') || blockers.includes('MERGE_FINALIZATION_PENDING')) return ['unknown', 'inspect_local_merge'];
   if (accepted) return ['accepted', 'confirm_local_merge'];
@@ -157,18 +157,28 @@ export async function readOrderReceipt(
     if (retry && fresh && latestWorkspace) return readOrderReceipt(store, git, latestWorkspace, fresh, undefined, false);
     blockers.add('ORDER_GIT_UNKNOWN');
   }
-  if (merged && (!measurementsPassed(contract, current.measurements, candidate!) || !current.receivedAt || current.phase !== 'review' || current.verification?.headSha !== candidate ||
-      !current.files?.length || current.scopeViolations?.length || !reviewers.length ||
-      reviewers.some(r => r.decision !== 'approved' || r.headSha !== candidate || !r.recordedAt) ||
-      merge?.checks?.review !== 'approved' || merge.checks.verification !== 'passed')) blockers.add('ORDER_ACCEPTANCE_UNCONFIRMED');
-  const accepted = Boolean(candidate && current.verification?.passed && !blockers.size &&
-    (merged || (currentHeadSha === candidate && current.phase === 'review' && reviewers.length > 0)));
-  const currentVersion = merged || (currentHeadSha === candidate && !blockers.has('ORDER_GIT_UNKNOWN') &&
-    !blockers.has('ORDER_POLICY_CHANGED') && !blockers.has('ORDER_BASE_CHANGED'));
   const requirements = task ? getTaskUserFeedback(task).map(entry => ({
     id: entry.id, text: entry.text, kind: entry.kind, headSha: entry.resolution?.headSha, evidence: entry.resolution?.evidence,
     covered: isUserFeedbackResolutionCoveringHead(entry, merged ? candidate : currentHeadSha),
   })) : [];
+  if (merged && (!measurementsPassed(contract, current.measurements, candidate!) ||
+      !current.receivedAt || delivery.status !== 'delivered' || !delivery.at || current.phase !== 'review' ||
+      current.verification?.headSha !== candidate || !current.verification?.passed ||
+      contract.acceptance.some(c => !current.verification?.steps.some(s =>
+        s.id === c.checkId && s.passed && s.exitCode === 0 && !s.timedOut)) ||
+      !current.files?.length || current.files.some(file => !contract.allowedPaths.includes(file.path)) ||
+      current.scopeViolations?.length || !reviewers.length ||
+      reviewers.some(r => r.delivery.status !== 'delivered' || !r.delivery.at ||
+        r.decision !== 'approved' || r.headSha !== candidate || !r.recordedAt) ||
+      merge?.checks?.review !== 'approved' || merge.checks.verification !== 'passed' ||
+      merge.checks.requirements !== requirements.filter(e => e.kind === 'requirement').length ||
+      requirements.some(e => e.kind === 'requirement' && (!e.covered || !e.evidence?.trim())))) {
+    blockers.add('ORDER_ACCEPTANCE_UNCONFIRMED');
+  }
+  const accepted = Boolean(candidate && current.verification?.passed && !blockers.size &&
+    (merged || (currentHeadSha === candidate && current.phase === 'review' && reviewers.length > 0)));
+  const currentVersion = merged || (currentHeadSha === candidate && !blockers.has('ORDER_GIT_UNKNOWN') &&
+    !blockers.has('ORDER_POLICY_CHANGED') && !blockers.has('ORDER_BASE_CHANGED'));
   const acceptedAt = accepted ? [...reviewers.map(v => v.recordedAt),
     ...(task ? getTaskUserFeedback(task).filter(e => e.kind === 'requirement').map(e => e.resolution?.resolvedAt) : [])]
     .filter((timestamp): timestamp is string => !!timestamp).sort().at(-1) : undefined;

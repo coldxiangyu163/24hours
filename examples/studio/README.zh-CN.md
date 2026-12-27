@@ -104,6 +104,26 @@ node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" < receipt.json
 
 `pause`、`resume` 和 `advance` 都接受可选的 `--plan-version`。建议填入上次查询的 `controlVersion`，防止迟到的请求覆盖后来作出的决定。每次实际暂停或恢复都会让版本递增，即使目标提交和下一步都没有变。请求被拒绝后先重新读取，避免自动重发。
 
+## 一次核对整份计划
+
+展开计划的「交付证据」。可以复制最终合并提交号、简短摘要或完整 JSON。每一步都会标出开发成员提交的候选版本和主仓实际合并出的版本，压缩合并时两个编号通常不同。点击步骤可以查看测量结果、独立评审、交付文件和风险。导出会包含反馈、评审与风险原文，请保存在本地。
+
+在工作室一侧保存原始 `plan.json`，并独立记录工作区编号和目标分支。在以下例子中，计划编号是 `studio.titles`，分支是 `main`。
+
+```sh
+24h plans next studio.titles -w "$WORKSPACE_ID" --json
+24h plans evidence studio.titles -w "$WORKSPACE_ID" --json > evidence.json
+node examples/studio/check-plan.mjs plan.json "$WORKSPACE_ID" main < evidence.json
+```
+
+第一条仅在存在可启动步骤时使用。它不会派发。得到批准后，按同一次查询的 `document.externalId`、`document.baseSha`、`controlVersion` 与 `stamp` 填写以下参数。只确认一次。响应丢失时只读查询 `plans show` 和 `plans evidence`。
+
+```sh
+24h plans advance studio.titles "$STEP_ID" -w "$WORKSPACE_ID" --sha "$BASE_SHA" --plan-version "$VERSION" --preview-stamp "$STAMP"
+```
+
+核验脚本与同目录的 `check-receipt.mjs` 一同使用，只依赖 Node。若有上次保存的原始证据文件，可把它作为目标分支后的第四个参数，检查是否收到旧结果。退出码 0 表示逐步验收、合并记录和导出时主仓状态均吻合。2 表示仍有未完成步骤、证据不足或主仓状态无法对齐。1 表示输入不合法或记录相互矛盾。只有 `verified` 表示历史交付已核验，`currentAtCapture` 还要求导出时目标分支、检出分支、提交和工作区状态吻合。离线检查不能证明文件来源可信，也不能判断导出后仓库有没有继续变化。
+
 ## 设置可测量的通过条件
 
 在单项委托或任一步中选择「添加通过条件」。每项都要关联项目里已有的必需检查。需要数值对照时，勾选「比较修复前后的实测值」，填写指标名、单位、目标值、比较方式和 1 至 12 个已提交的测试文件。测试逻辑及样例应包含在内，且不能与本步允许修改的文件重叠。

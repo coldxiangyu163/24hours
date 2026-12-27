@@ -1,20 +1,62 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
-  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, parseWorkPlan, validOrderId, type PlanReceipt,
+  API_ROUTES, PLAN_RECEIPT_SCHEMA, fullOrderSha, matchesStepPreview, parseWorkPlan, stripAnsi, summarizePlanEvidence, validOrderId,
+  type PlanEvidence, type PlanReceipt, type PlanStepPreview,
 } from '@24hours/shared';
 import { CliUsageError, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
 
+const clean = (text: string) => stripAnsi(text).replace(/\s+/g, ' ').trim();
+
+function formatNext(preview: PlanStepPreview) {
+  const order = preview.document;
+  const member = (id: string) => (preview.participants?.find(p => p.id === id)?.name ?? id) + ' (' + id + ')';
+  return [
+    preview.planId + ' → ' + order.externalId + '  ' + order.goal,
+    preview.targetBranch + ' @ ' + order.baseSha,
+    preview.waiting ? 'Waiting task only. Confirm dispatch separately.' : 'Available for dispatch after confirmation.',
+    'Owner: ' + member(order.developerPaneId),
+    'Review: ' + order.reviewerPaneIds.map(member).join(', '),
+    ...(order.advisorPaneId ? ['Advisor: ' + member(order.advisorPaneId)] : []),
+    'Files: ' + order.allowedPaths.join(', '),
+    ...order.acceptance.map(c => 'Check ' + c.checkId + ': ' + c.description + (c.metric
+      ? ' · ' + c.metric.key + (c.metric.comparison === 'at_most' ? ' <= ' : ' >= ') + c.metric.target + ' ' + c.metric.unit : '')),
+    ...(preview.controls ?? []).map(c => 'Protected: ' + c.path + ' @ ' + c.blob),
+    ...(preview.rules ?? []).map(r => 'Rule: ' + r.text),
+    'Plan controls: ' + preview.controlVersion,
+    'Preview stamp: ' + preview.stamp,
+  ].map(clean).join('\n');
+}
+
+function formatEvidence(data: PlanEvidence, summary: NonNullable<ReturnType<typeof summarizePlanEvidence>>) {
+  const { plan, orders, target } = data;
+  return [
+    plan.externalId + '  ' + plan.status + '  ' + plan.goal,
+    summary.merged + '/' + summary.total + ' verified local merges · ' + summary.risks + ' reported risks',
+    'Integrated result: ' + (summary.resultSha ?? 'incomplete'),
+    'Observed target: ' + plan.targetBranch + ' @ ' + (target.sha ?? 'unknown') + ' · ' + summary.target + ' · ' + data.observedAt,
+    ...orders.flatMap(o => [
+      o.externalId + ' · ' + o.status + ' · ' + o.owner.name + ' · attempt ' + o.attempt,
+      'Input ' + o.baseSha + ' → candidate ' + (o.candidateSha ?? 'none') + ' → merge ' + (o.mergeReceipt?.mergedSha ?? 'none'),
+      ...(o.execution?.summary ? ['Result: ' + o.execution.summary] : []),
+      ...o.acceptance.map(c => c.outcome + ' · ' + c.checkId + ' · ' + c.description),
+      ...o.risks.map(r => 'Risk: ' + r), ...o.blockers.map(b => 'Blocked: ' + b),
+    ]),
+    ...plan.blockers.map(b => 'Plan blocked: ' + b),
+    ...(plan.nextStepId ? ['Next: ' + plan.nextStepId] : []),
+  ].map(clean).join('\n');
+}
+
 export async function handlePlansCommand({ client, globals, env, cwd, rest, options, printOutput }: CliCommandContext) {
   const [action, id, step] = rest;
   const intake = action === 'import' || action === 'check';
-  const allowed = intake ? ['file'] : action === 'advance' ? ['sha', 'plan-version']
+  const allowed = intake ? ['file'] : action === 'advance' ? ['sha', 'plan-version', 'preview-stamp']
     : action === 'pause' || action === 'resume' ? ['plan-version'] : [];
-  if (!action || !['check', 'import', 'show', 'advance', 'pause', 'resume'].includes(action) ||
+  if (!action || !['check', 'import', 'show', 'next', 'evidence', 'advance', 'pause', 'resume'].includes(action) ||
       rest.length !== (intake ? 1 : action === 'advance' ? 3 : 2) ||
       Object.keys(options).some(k => !allowed.includes(k))) {
-    throw new CliUsageError('Use 24h plans check|import|show|advance|pause|resume. See 24h help.');
+    throw new CliUsageError('Use 24h plans check|import|show|next|evidence|advance|pause|resume. See 24h help.');
   }
   let expectedId: string;
   let body: unknown;
@@ -39,12 +81,29 @@ export async function handlePlansCommand({ client, globals, env, cwd, rest, opti
     if (action === 'advance') {
       const baseSha = getStringOption(options, 'sha');
       if (!fullOrderSha(baseSha) || !validOrderId(step)) throw new CliUsageError('Use nextStepId and --sha <expectedBaseSha> from plans show.');
-      body = { stepId: step, baseSha, ...condition };
+      const stamp = getStringOption(options, 'preview-stamp');
+      if (stamp !== undefined && (version === undefined || !/^[a-f0-9]{64}$/.test(stamp))) {
+        throw new CliUsageError('Use --preview-stamp with --plan-version from the same plans next read.');
+      }
+      body = { stepId: step, baseSha, ...condition, ...(stamp ? { previewStamp: stamp } : {}) };
     } else if (action !== 'show') body = condition;
   }
   const ws = await client.resolveWorkspaceId(globals, env, cwd);
   const path = intake ? API_ROUTES.plans(ws) + (action === 'check' ? '/check' : '') :
     API_ROUTES.plan(ws, expectedId) + (action === 'show' ? '' : '/' + action);
+  if (action === 'next') {
+    const preview = await client.request<PlanStepPreview>('GET', path);
+    if (!matchesStepPreview(preview, ws, expectedId)) throw new Error('Incomplete or mismatched step preview.');
+    printOutput(globals.json, preview, formatNext(preview));
+    return 0;
+  }
+  if (action === 'evidence') {
+    const data = await client.request<PlanEvidence>('GET', path);
+    const summary = summarizePlanEvidence(data, ws, expectedId);
+    if (!summary) throw new Error('Incomplete or mismatched plan evidence.');
+    printOutput(globals.json, data, formatEvidence(data, summary));
+    return 0;
+  }
   const result = await client.request<PlanReceipt>(action === 'show' ? 'GET' : 'POST', path, body);
   if (result?.schema !== PLAN_RECEIPT_SCHEMA || result.externalId !== expectedId || result.workspaceId !== ws) {
     throw new Error('The daemon did not confirm this plan. Inspect the original ID before continuing.');

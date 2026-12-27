@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronRight, Pause, Play, Plus } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, FileCheck2, Pause, Play, Plus } from 'lucide-react';
 import type { DeliveryPlan, PlanReceipt } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { planBlocker } from '../../utils/delivery';
+import { PlanEvidenceDialog } from './PlanEvidenceDialog';
 import { PlanStepConfirmation } from './PlanStepConfirmation';
 import { matchesPlan, usePlanAction } from './usePlanAction';
 import { amber, green, heading, outline, panel, small, soft } from './styles';
@@ -39,6 +40,7 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
   receipt?: PlanReceipt;
 }) {
   const { t } = useI18n();
+  const [evidence, setEvidence] = useState(false);
   const [expanded, setExpanded] = useState(!!receipt);
   const [fetched, setDetail] = useState<PlanReceipt>();
   const detail = receipt ?? fetched;
@@ -125,6 +127,10 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
         {step && <button type="button" ref={start} className={soft} onClick={() => { clear(); setConfirm(key); }} data-testid="plan-advance">
           <Play className="size-3" aria-hidden />{t('order.home.next')}
         </button>}
+        {(expanded || plan.completed > 0) && <button type="button" className={soft} aria-haspopup="dialog"
+          data-testid={'plan-evidence-' + id} onClick={() => setEvidence(true)}>
+          <FileCheck2 className="size-3.5" aria-hidden />{t('plan.evidence.title')}
+        </button>}
         {(expanded || plan.paused) && plan.status !== 'completed' &&
           <button type="button" className={outline} onClick={() => void run({
             action: plan.paused ? 'resume' : 'pause', expectedControlVersion: plan.controlVersion,
@@ -133,6 +139,8 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
             {t(plan.paused ? 'order.home.resume' : 'order.home.pause')}
           </button>}
       </div>}
+    {evidence && <PlanEvidenceDialog workspaceId={workspaceId} id={id} onClose={() => setEvidence(false)}
+      openTask={taskId => { setEvidence(false); openTask(taskId); }} />}
     {expanded && confirm !== key && <>
       {plan.status !== 'completed' && <p className={small}>{t(plan.paused ? 'order.home.resumeHint' : 'order.home.pauseHint')}</p>}
       {!records && <code className={small}>{id}</code>}

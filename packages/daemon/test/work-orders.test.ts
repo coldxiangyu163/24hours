@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, summarizePlanEvidence, type PlanEvidence, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -74,9 +74,14 @@ async function setup(dual = false, measureSource?: string) {
   const intake = (body: unknown = order) => call(API_ROUTES.orders(ws.id), body);
   const action = (name: string, body: unknown, actor?: string) => call(path + '/' + name, body, actor);
   const show = async () => (await call(path)).data;
-  // Simulate the final transport transition only. Git, SQLite, queue, server and checks are real.
+  // Model both PTY write start and completion. Merely setting delivered on a
+  // stopped queue would leave a cancellable entry and falsify the later receipt.
   const deliver = (id?: string) => {
     expect(id).toBeTruthy();
+    const entry = store.getHandoff(id!)!;
+    if (['queued', 'waiting_idle', 'waiting_draft_shield'].includes(entry.deliveryStatus)) {
+      store.markHandoffWriting(id!, false, true);
+    }
     store.updateHandoff(id!, { deliveryStatus: 'delivered', deliveredAt: new Date().toISOString() });
   };
   const receive = async (receipt: OrderReceipt) => {
@@ -669,7 +674,80 @@ describe('work plan intake and advancement', () => {
     expect(second.plan?.dependsOn).toEqual([f.order.externalId]);
     expect(git(f.store.getTask(second.taskId)!.worktreePath!, 'rev-parse', 'HEAD')).toBe(head);
     expect(f.store.countHandoffs(f.ws.id, { taskId: second.taskId })).toBe(1);
+    const evidence = (await f.call<PlanEvidence>(f.path + '/evidence')).data;
+    expect(evidence.orders).toMatchObject([
+      { externalId: f.order.externalId, candidateSha: approved.headSha, mergeReceipt: { mergedSha: head } },
+      { externalId: f.finish.externalId, baseSha: head, taskId: second.taskId },
+    ]);
+    expect(summarizePlanEvidence(evidence, f.ws.id, f.plan.externalId)).toMatchObject({ merged: 1, total: 2, complete: false });
     expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
+  });
+
+  it('exports one independently checkable local result and keeps a later target separate', async () => {
+    const f = await setupPlan();
+    const original = { ...f.plan, steps: [f.plan.steps[1]!] };
+    const source = join(f.repo, '..', 'original.json');
+    writeFileSync(source, JSON.stringify(original));
+    const read = async () => {
+      const result = await f.call<PlanEvidence>(f.path + '/evidence');
+      expect(result.status).toBe(200);
+      return result.data;
+    };
+    const check = (value: PlanEvidence) => spawnSync(process.execPath, [
+      join(import.meta.dirname, '../../../examples/studio/check-plan.mjs'), source, f.ws.id, 'main',
+    ], { encoding: 'utf8', input: JSON.stringify(value) });
+    await f.call(f.collection, original);
+    const approved = await f.approve();
+    const pending = await read();
+    expect(pending.orders[0]?.accepted).toBe(true);
+    expect(check(pending).status).toBe(2);
+    const merged = await f.merge(approved);
+    const received = f.store.countHandoffs(f.ws.id);
+    const capture = await read();
+    expect(summarizePlanEvidence(capture, f.ws.id, original.externalId)).toMatchObject({
+      resultSha: merged, target: 'aligned', merged: 1, total: 1, complete: true,
+    });
+    expect(JSON.stringify(capture)).not.toMatch(/git grep|hookToken|repoPath|verifyCommands|worktreePath/);
+    expect(capture.orders[0]).toMatchObject({ delivery: { status: 'delivered' }, reviewers: [{ delivery: { status: 'delivered' } }] });
+    const confirmed = check(capture);
+    expect(confirmed.status, confirmed.stderr || confirmed.stdout).toBe(0);
+    expect(JSON.parse(confirmed.stdout)).toMatchObject({ verified: true, currentAtCapture: true, resultSha: merged });
+    const missing = structuredClone(capture);
+    missing.orders[0]!.verification!.steps = [];
+    expect(summarizePlanEvidence(missing, f.ws.id, original.externalId)).toBeUndefined();
+    expect(check(missing).status).toBe(2);
+    const wrong = structuredClone(capture);
+    wrong.orders[0]!.reviewers[0]!.headSha = original.baseSha;
+    expect(summarizePlanEvidence(wrong, f.ws.id, original.externalId)).toBeUndefined();
+    expect(check(wrong).status).toBe(2);
+    expect(check({ ...capture, orders: [] }).status).toBe(1);
+    writeFileSync(join(f.repo, 'notes.txt'), 'new work');
+    expect(summarizePlanEvidence(await read(), f.ws.id, original.externalId)?.target).toBe('dirty');
+    const probe = f.daemon.gitManager.hasWorkingTreeChanges.bind(f.daemon.gitManager);
+    const reads = vi.spyOn(f.daemon.gitManager, 'hasWorkingTreeChanges').mockImplementationOnce(async path => {
+      await f.call(f.path + '/pause', { expectedControlVersion: 0 });
+      return probe(path);
+    });
+    const refreshed = await read();
+    expect(refreshed.plan).toMatchObject({ paused: true, controlVersion: 1 });
+    expect(reads).toHaveBeenCalledTimes(2);
+    const moved = commit(f.repo, 'unreviewed change', 'notes.txt');
+    const latest = await read();
+    expect(latest.target.sha).toBe(moved);
+    expect(summarizePlanEvidence(latest, f.ws.id, original.externalId)).toMatchObject({ resultSha: merged, target: 'moved' });
+    const archived = check(latest);
+    expect(archived.status).toBe(2);
+    expect(JSON.parse(archived.stdout)).toMatchObject({ verified: true, currentAtCapture: false, targetState: 'moved' });
+    expect(f.store.countHandoffs(f.ws.id)).toBe(received);
+    // Simulate loss of a historical dispatch record. The integration remains a
+    // fact, but it must no longer provide acceptance evidence for a successor.
+    const handoff = capture.orders[0]!.reviewers[0]!.delivery.id!;
+    f.daemon.database.db.prepare('DELETE FROM handoffs WHERE id = ?').run(handoff);
+    const incomplete = await read();
+    expect(incomplete.plan.status).toBe('blocked');
+    expect(incomplete.orders).toMatchObject([{ merged: true, accepted: false, next: 'inspect_acceptance',
+      blockers: ['ORDER_ACCEPTANCE_UNCONFIRMED'] }]);
+    expect(summarizePlanEvidence(incomplete, f.ws.id, original.externalId)?.complete).toBe(false);
   });
 
   it('previews the actual next assignment after a squash and rejects a change in availability or approval', async () => {
