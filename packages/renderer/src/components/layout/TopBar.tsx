@@ -28,7 +28,7 @@ import {
   type PaneRole,
   type PaneStatus,
 } from '@24hours/shared';
-import { draftKey, useHasWindowDraft } from '../../store/windowDrafts';
+import { draftKey, useTaskDraftKeys } from '../../store/windowDrafts';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
@@ -195,7 +195,8 @@ export function TopBar({
   const { t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const newTaskKey = useAppStore(s => draftKey(s));
-  const hasDraft = useHasWindowDraft(newTaskKey);
+  const draftCount = useTaskDraftKeys(newTaskKey).length;
+  const hasDraft = draftCount > 0;
   const TaskIcon = hasDraft ? SquarePen : Plus;
   const workspaces = useAppStore((s) => s.workspaces);
   const railCollapsed = useAppStore((s) => s.railCollapsed);
@@ -355,7 +356,8 @@ export function TopBar({
   const platform = detectRendererPlatform();
   const paletteShortcut = getEffectiveShortcutLabel('command_palette', platform, shortcutOverrides);
   const newTaskShortcut = getEffectiveShortcutLabel('new_task', platform, shortcutOverrides);
-  const taskAction = t(hasDraft ? 'board.draft.resume' : 'topbar.newTaskTitle');
+  const taskAction = draftCount > 1 ? t('board.draft.list', { count: draftCount })
+    : t(hasDraft ? 'board.draft.resume' : 'topbar.newTaskTitle');
   const activeDrawerEntry =
     activeView === 'panes' && changesDrawerOpen
       ? companionDrawerTab === 'files'
@@ -1001,6 +1003,7 @@ export function TopBar({
             onClick={onQuickNewTask}
             title={newTaskShortcut ? `${taskAction} (${newTaskShortcut})` : taskAction}
             data-has-draft={hasDraft || undefined}
+            data-draft-count={draftCount || undefined}
             aria-label={hasDraft ? taskAction : undefined}
             className={`focus-ring inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition ${MOBILE_ACTION_CLASS} sm:pl-2 sm:pr-2.5 ${
               isPrimaryNewTaskView
@@ -1014,7 +1017,7 @@ export function TopBar({
                 isPrimaryNewTaskView ? 'text-white/95' : 'text-[var(--text-muted)]'
               }`}
             />
-            <span className="sr-only sm:@[26rem]:not-sr-only">{t(hasDraft ? 'board.draft.short' : 'topbar.task')}</span>
+            <span className="sr-only sm:@[26rem]:not-sr-only">{draftCount > 1 ? t('board.draft.count', { count: draftCount }) : t(hasDraft ? 'board.draft.short' : 'topbar.task')}</span>
           </button>
         ) : (
           workspaces.length > 0 && (

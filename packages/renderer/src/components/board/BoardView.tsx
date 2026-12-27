@@ -40,7 +40,7 @@ import {
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { apiClient } from '../../api/client';
-import { draftKey, useDetailDraftIds, useHasWindowDraft } from '../../store/windowDrafts';
+import { draftKey, useDetailDraftIds, useTaskDraftKeys } from '../../store/windowDrafts';
 import { orderPanesByWorkspace } from '../../utils/attention';
 import { canReceiveTaskPrompt, dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
@@ -290,7 +290,7 @@ function DeleteTaskDialog({
 export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardViewProps) {
   const { locale, t } = useI18n();
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const hasDraft = useHasWindowDraft(useAppStore(s => draftKey(s)));
+  const hasDraft = useTaskDraftKeys(useAppStore(s => draftKey(s))).length > 0;
   const draftIds = useDetailDraftIds(useAppStore(s => draftKey(s, 'detail')));
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const workspaces = useAppStore((s) => s.workspaces);

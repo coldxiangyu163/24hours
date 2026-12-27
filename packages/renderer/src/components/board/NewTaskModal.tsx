@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
-import { ChevronRight, GitBranch, ListChecks, Send, Tag, Trash2, X } from 'lucide-react';
+import { ChevronRight, FilePlus2, GitBranch, ListChecks, Send, Tag, Trash2, X } from 'lucide-react';
 import {
   type Task,
   type TaskAttachment,
@@ -35,9 +35,9 @@ import {
   type BatchTaskRow,
 } from './BatchTaskChecklist';
 import { DispatchRecipient, taskDispatchPlan, type DispatchRole as DispatchTarget, type Recipient } from './DispatchRecipient';
-import { draftKey, useWindowDraft } from '../../store/windowDrafts';
+import { draftKey, isVolatileDraft, useTaskDraftKeys, useWindowDraft } from '../../store/windowDrafts';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
-import { readTaskDraft, recipientRef, remainingRows, restoreRows, submittingDrafts, type TaskDraft } from './taskDraft';
+import { readTaskDraft, recipientRef, remainingRows, restoreRows, submittingDrafts, taskDraftList, type TaskDraft } from './taskDraft';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
@@ -60,12 +60,29 @@ interface NewTaskModalProps {
 export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const scope = useAppStore(state => draftKey(state));
   if (!open) return null;
-  return <TaskComposer key={scope} scope={scope} onClose={onClose} />;
+  return <WorkspaceComposer key={scope} scope={scope} onClose={onClose} />;
 }
 
-function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () => void }) {
+function WorkspaceComposer({ scope, onClose }: { scope: string | null; onClose: () => void }) {
+  const keys = useTaskDraftKeys(scope);
+  const [slot, setSlot] = useState(() => taskDraftList(keys)[0]?.key ?? scope);
+  const [revision, setRevision] = useState(0);
+  const others = useMemo(() => taskDraftList(keys.filter(key => key !== slot)), [keys, slot]);
+  return <TaskComposer key={slot + '/' + revision} scope={slot} others={others} onClose={onClose}
+    onReset={() => setRevision(n => n + 1)}
+    onSwitch={key => { if (scope) setSlot(key ?? scope + '/' + nextClientRequestId('draft')); }} />;
+}
+
+function TaskComposer({ scope, others, onSwitch, onReset, onClose }: {
+  scope: string | null;
+  others: ReturnType<typeof taskDraftList>;
+  onSwitch: (key?: string) => void;
+  onReset: () => void;
+  onClose: () => void;
+}) {
   const [saved] = useState(() => readTaskDraft(scope));
-  const [recovered, setRecovered] = useState(Boolean(saved));
+  const [lastOpened] = useState(() => Date.now());
+  const recovered = Boolean(saved);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [cursor, setCursor] = useState(saved?.cursor);
   const { locale, t } = useI18n();
@@ -120,13 +137,13 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
     const chosen = missing || !selectedWorkspace ? recipient : plan.activeRoute.pane;
     return {
       title, description: rows ? rows.map(r => r.title).join('\n') : description,
-      labelsInput, priority, branchName, attachments, destination: targetWorkspaceId, rows,
+      labelsInput, priority, branchName, attachments, destination: targetWorkspaceId, rows, lastOpened,
       route: chosen ? chosen.role === 'advisor' ? 'advisor' : 'dev' : 'none', recipient: recipientRef(chosen),
       ...(!rows && creation && creation.signature === contentKey() ? { requestId: creation.id } : {}),
       cursor,
     };
   }, [targetWorkspaceId, selectedWorkspace, title, description, labelsInput, priority, branchName,
-    attachments, batchRows, recipient, plan.activeRoute.pane, missing, cursor, creation]);
+    attachments, batchRows, recipient, plan.activeRoute.pane, missing, cursor, creation, lastOpened]);
   const draft = useWindowDraft(scope, snapshot, submitting);
   const hasDraft = Boolean(snapshot);
   const descriptionInput = useRef<HTMLTextAreaElement>(null);
@@ -181,20 +198,9 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
   const resetDraft = () => {
     draft.clear();
-    setRecovered(false);
-    setCursor(undefined);
-    setError(null);
-    setMoreOptionsOpen(false);
-    setCreation(null);
-    setTitle('');
-    setDescription('');
-    setPriority('medium');
-    setLabelsInput('');
-    setBranchName('');
-    setAttachments([]);
-    setSelectedWorkspaceId(null);
-    selectRoute(null);
-    setBatchRows(null);
+    // End the old editor session, including any pending native file
+    // picker. Its result must not attach to the next task.
+    onReset();
   };
   const closeModal = () => {
     if (session.submitting || submitting) return;
@@ -202,6 +208,16 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
   };
   const uploadingAttachments = localUploadCount > 0 || stripUploading;
   const isUploadingSync = () => session.uploadingCount > 0 || session.stripUploading;
+  const switchDraft = (key?: string) => {
+    if (!ownsDraft() || session.submitting || isUploadingSync() || submitting) return;
+    draft.flush();
+    onSwitch(key);
+  };
+  const optionTitle = (item: TaskDraft) => {
+    const title = deriveTaskTitle(item.title, item.description, 48) || item.attachments[0]?.name || t('board.draft.untitled');
+    return item.rows ? t('board.draft.checklist', { count: item.rows.length, title }) : title;
+  };
+  const volatileDraft = draft.volatileOnly || others.some(entry => isVolatileDraft(entry.key));
   const missingContent = error === 'empty' && !hasContent;
   const submitLabel = submitting
     ? t('board.newTaskModal.creating')
@@ -423,14 +439,22 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
             <span aria-hidden="true" className="text-[var(--text-faint)]">
               /
             </span>
-            <h3 id="new-task-modal-title" className="shrink-0 font-semibold text-[var(--text-primary)]">
+            <h3 id="new-task-modal-title" className="max-w-full shrink-0 truncate font-semibold text-[var(--text-primary)]">
               {t(batchRows ? 'board.draft.batchTitle' : 'board.newTask')}
             </h3>
           </div>
+          {hasDraft && scope && (
+            <button type="button" disabled={submitting || uploadingAttachments} onClick={() => switchDraft()}
+              data-testid="task-draft-new" aria-label={t('board.draft.new')} title={t('board.draft.new')}
+              className="focus-ring ml-auto inline-flex size-8 shrink-0 items-center justify-center gap-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 pointer-coarse:size-[44px] @[31rem]:w-auto @[31rem]:px-2">
+              <FilePlus2 className="size-4" aria-hidden />
+              <span className="hidden @[31rem]:inline">{t('board.draft.another')}</span>
+            </button>
+          )}
           {hasDraft && (
             <button type="button" disabled={submitting} onClick={() => setConfirmDiscard(true)}
               data-testid="discard-task-draft" aria-label={t('board.draft.discard')} title={t('board.draft.discard')}
-              className="focus-ring ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 pointer-coarse:size-[44px]">
+              className="focus-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50 pointer-coarse:size-[44px]">
               <Trash2 className="size-3.5" aria-hidden />
             </button>
           )}
@@ -445,9 +469,26 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
           </button>
         </header>
 
-        {hasDraft && (recovered || draft.volatileOnly) && (
+        {others.length > 0 && (
+          <label className="flex min-w-0 shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+            <span className="shrink-0">{t('board.draft.count', { count: others.length + Number(hasDraft) })}</span>
+            <select data-testid="task-draft-switch" aria-label={t('board.draft.choose')} value="current"
+              disabled={submitting || uploadingAttachments}
+              onChange={event => {
+                const item = others[Number(event.target.value)];
+                if (item) switchDraft(item.key);
+              }}
+              className="focus-ring h-7 min-w-0 flex-1 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)] pointer-coarse:min-h-10">
+              <option value="current">{snapshot ? optionTitle(snapshot) : t('board.draft.blank')}</option>
+              {others.map(({ key, draft }, index) => (
+                <option key={key} value={index}>{optionTitle(draft)}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        {(volatileDraft || (hasDraft && recovered && !others.length)) && (
           <p data-testid="draft-status" role="status" className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-4 py-1.5 text-[0.6875rem] leading-snug text-[var(--text-secondary)]">
-            {draft.volatileOnly ? t('board.draft.volatile')
+            {volatileDraft ? t('board.draft.volatile')
               : batchRows ? t('board.draft.batch', { count: batchRows.length })
               : t('board.draft.restored')}
           </p>
@@ -827,7 +868,6 @@ function TaskComposer({ scope, onClose }: { scope: string | null; onClose: () =>
       onCancel={() => setConfirmDiscard(false)} onConfirm={() => {
         setConfirmDiscard(false);
         resetDraft();
-        requestAnimationFrame(() => descriptionInput.current?.focus());
       }} />
     </>
   );

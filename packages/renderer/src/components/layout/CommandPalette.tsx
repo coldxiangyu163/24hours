@@ -41,7 +41,7 @@ import {
 import { translate, useI18n, type Locale, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { syncState } from '../../store/syncRuntime';
-import { detailDraftKey, draftKey, listWorkspaceDrafts, removeDetailDraft, useWindowDraftKeys } from '../../store/windowDrafts';
+import { detailDraftKey, draftKey, listWorkspaceDrafts, removeDetailDraft, taskDraftKeys, useWindowDraftKeys } from '../../store/windowDrafts';
 import { THEME_PRESETS, type ThemePresetId } from '../../theme/presets';
 import { pendingRequirements } from '../../utils/taskFeedback';
 import { getTaskStatusLabel, PANE_STATUS_META } from '../../utils/format';
@@ -335,7 +335,8 @@ function CommandPaletteBody({
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
   const composerScope = useAppStore(s => draftKey(s));
   const draftKeys = useWindowDraftKeys();
-  const hasDraft = Boolean(composerScope && draftKeys.has(composerScope));
+  const draftCount = useMemo(() => taskDraftKeys(draftKeys, composerScope).length, [draftKeys, composerScope]);
+  const hasDraft = draftCount > 0;
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceSummaries = useAppStore((s) => s.workspaceSummaries);
   const panes = useAppStore((s) => s.panes);
@@ -500,7 +501,7 @@ function CommandPaletteBody({
     const createTask: PaletteItem | null = activeWorkspace && {
       id: 'action-new-task',
       category: hasDraft ? t('palette.category.drafts') : createCategory,
-      title: t(hasDraft ? 'board.draft.resume' : 'palette.newTask'),
+      title: draftCount > 1 ? t('board.draft.list', { count: draftCount }) : t(hasDraft ? 'board.draft.resume' : 'palette.newTask'),
       subtitle: activeWorkspace.name,
       keywords: 'new task add ticket issue card 新建 任务' + (hasDraft ? ' draft resume 草稿 继续' : ''),
       aliases: hasDraft ? [activeWorkspace.name, t('board.draft.short')] : undefined,
@@ -514,7 +515,7 @@ function CommandPaletteBody({
     const drafts = listWorkspaceDrafts(useAppStore.getState(), workspaces, draftKeys);
     const target = syncState.workspaceTargetSeq;
     let visibleDrafts = 0;
-    for (const { workspaceId, name, key, taskId } of drafts) {
+    for (const { workspaceId, name, key, taskId, count } of drafts) {
       // The current workspace's composer already has its own shortcut below.
       if (key === composerScope) continue;
       const current = workspaceId === activeWorkspace?.id;
@@ -526,7 +527,8 @@ function CommandPaletteBody({
       if (card && 'status' in card && (card.status === 'done' || ('archived' in card && card.archived))) continue;
       if (taskId && current) draftTaskIds.add(taskId);
       const label = card ? (card.seq ? '#' + card.seq + ' ' : '') + card.title :
-        taskId ? t('palette.savedTaskDraft', { id: taskId.slice(-6) }) : t('board.draft.resume');
+        taskId ? t('palette.savedTaskDraft', { id: taskId.slice(-6) }) :
+        count && count > 1 ? t('board.draft.list', { count }) : t('board.draft.resume');
       result.push({
         id: taskId ? 'task-' + taskId : 'draft-new-' + workspaceId,
         title: label,
@@ -890,6 +892,7 @@ function CommandPaletteBody({
     activeWorkspace,
     hasDraft,
     composerScope,
+    draftCount,
     draftKeys,
     workspaces,
     workspaceSummaries,

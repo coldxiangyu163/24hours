@@ -7,6 +7,7 @@ import type { BatchTaskRow } from './BatchTaskChecklist';
 import type { DispatchRole, Recipient } from './DispatchRecipient';
 
 export interface TaskDraft {
+  lastOpened?: number;
   title: string;
   description: string;
   labelsInput: string;
@@ -42,6 +43,7 @@ export function readTaskDraft(key: string | null): TaskDraft | null {
   if (raw.route === 'none' ? selected !== null : !isRecord(selected) ||
       typeof selected.id !== 'string' || !selected.id || selected.workspaceId !== raw.destination ||
       selected.role !== raw.route || typeof selected.adapterId !== 'string' || !selected.adapterId) return null;
+  if (raw.lastOpened !== undefined && !Number.isSafeInteger(raw.lastOpened)) return null;
   if (raw.requestId !== undefined && (!isClientRequestId(raw.requestId) || submittingDrafts.has(raw.requestId))) return null;
   if (raw.rows !== null) {
     if (!Array.isArray(raw.rows) || !raw.rows.length || !raw.rows.every(row => isRecord(row) &&
@@ -51,6 +53,13 @@ export function readTaskDraft(key: string | null): TaskDraft | null {
   if (raw.cursor !== undefined && (!Array.isArray(raw.cursor) || raw.cursor.length !== 2 ||
       !raw.cursor.every(n => Number.isSafeInteger(n) && n >= 0))) return null;
   return raw as unknown as TaskDraft;
+}
+
+export function taskDraftList(keys: readonly string[]) {
+  return keys.flatMap(key => {
+    const draft = readTaskDraft(key);
+    return draft ? [{ key, draft }] : [];
+  }).sort((a, b) => (b.draft.lastOpened ?? 0) - (a.draft.lastOpened ?? 0));
 }
 
 export function remainingRows(rows: BatchTaskRow[] | null) {

@@ -93,15 +93,31 @@ export function useDetailDraftIds(scope: string | null) {
   }, [scope, keys]);
 }
 
+export function taskDraftKeys(keys: ReadonlySet<string>, scope: string | null) {
+  if (!scope) return [];
+  const extra = scope + '/draft_';
+  return [...keys].filter(key => key === scope || key.startsWith(extra));
+}
+
+export function useTaskDraftKeys(scope: string | null) {
+  const keys = useWindowDraftKeys();
+  return useMemo(() => taskDraftKeys(keys, scope), [keys, scope]);
+}
+
+export function isVolatileDraft(key: string) {
+  return volatile.has(key);
+}
+
 export function listWorkspaceDrafts(
   state: Context, workspaces: readonly { id: string; name: string }[], keys: ReadonlySet<string>,
 ) {
-  const result: { workspaceId: string; name: string; key: string; taskId?: string }[] = [];
+  const result: { workspaceId: string; name: string; key: string; taskId?: string; count?: number }[] = [];
   if (!keys.size) return result;
   const scopes = new Map<string, { id: string; name: string }>();
   for (const workspace of workspaces) {
     const key = draftKey(state, 'new-task', workspace.id);
-    if (key && keys.has(key)) result.push({ workspaceId: workspace.id, name: workspace.name, key });
+    const count = taskDraftKeys(keys, key).length;
+    if (key && count) result.push({ workspaceId: workspace.id, name: workspace.name, key, count });
     const scope = draftKey(state, 'detail', workspace.id);
     if (scope) scopes.set(scope, workspace);
   }
@@ -112,10 +128,6 @@ export function listWorkspaceDrafts(
     if (workspace && taskId) result.push({ workspaceId: workspace.id, name: workspace.name, key, taskId });
   }
   return result;
-}
-
-export function useHasWindowDraft(key: string | null) {
-  return useSyncExternalStore(subscribe, () => Boolean(readValue(key)), () => false);
 }
 
 export function writeWindowDraft(key: string | null, value: object | null, openedAt: number) {
@@ -190,6 +202,11 @@ export function useWindowDraft(key: string | null, value: object | null, immedia
   }, [key, value, immediate, openedAt]);
   return {
     volatileOnly,
+    flush() {
+      const write = pending.current;
+      pending.current = null;
+      write?.();
+    },
     clear() {
       pending.current = null;
       writeWindowDraft(key, null, openedAt);

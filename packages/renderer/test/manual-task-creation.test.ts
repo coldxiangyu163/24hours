@@ -689,6 +689,70 @@ describe('NewTaskModal', () => {
     expect(vi.mocked(apiClient.createTask).mock.calls[0]?.[1].attachments).toBeUndefined();
   });
 
+  it('keeps single and batch drafts independent when recording an urgent task in between', async () => {
+    await openModal();
+    await fill(description(), 'Long task');
+    await openMoreOptions();
+    await fill(priority(), 'high');
+    await click(route('dev'));
+    await click(byId('task-draft-new'));
+    expect(description().value).toBe('');
+    await fill(description(), 'One\nTwo');
+    await click(byId('new-task-batch-preview-toggle'));
+    await fill(byId('batch-task-dispatch-select'), 'none');
+    await click(byId('task-draft-new'));
+    await fill(description(), 'Urgent');
+    await click(cancel());
+    expect(byId('topbar-new-task').getAttribute('data-draft-count')).toBe('3');
+    await openModal();
+    expect(description().value).toBe('Urgent');
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    const selectDraft = async (text: string) => {
+      const menu = byId<HTMLSelectElement>('task-draft-switch');
+      const option = [...menu.options].find(item => item.textContent?.includes(text));
+      expect(option).toBeTruthy();
+      await fill(menu, option!.value);
+    };
+    await selectDraft('Long task');
+    await openMoreOptions();
+    expect(priority().value).toBe('high');
+    expect(route('dev').checked).toBe(true);
+    await selectDraft('One');
+    expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('none');
+    await selectDraft('Urgent');
+    await click(queueOnly());
+    expect(apiClient.createTask).toHaveBeenCalledTimes(1);
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(byId('topbar-new-task').getAttribute('data-draft-count')).toBe('2');
+    await openModal();
+    await click(byId('discard-task-draft'));
+    await click(byId('confirm-dialog-confirm'));
+    await click(cancel());
+    await openModal();
+    expect(description().value).toBe('Long task');
+    expect(container.querySelector('[data-testid="task-draft-switch"]')).toBeNull();
+    await click(submit());
+    expect(handoffTask).toHaveBeenCalledOnce();
+    expect(handoffTask.mock.calls[0]![1].toPaneId).toBe(workspace.panes[0]!.id);
+    expect(byId('topbar-new-task').hasAttribute('data-has-draft')).toBe(false);
+  });
+
+  it('ignores a late file selection from a discarded draft even if the new editor stays open', async () => {
+    const pending = Promise.withResolvers<TaskAttachment[]>();
+    vi.mocked(window.twentyFourHours!.pickAttachments).mockReturnValueOnce(pending.promise);
+    await openModal();
+    await fill(description(), 'Discard this');
+    await click(byId('new-task-attachments-add-button'));
+    expect(byId<HTMLButtonElement>('task-draft-new').disabled).toBe(true);
+    await click(byId('discard-task-draft'));
+    await click(byId('confirm-dialog-confirm'));
+    await fill(description(), 'New task');
+    await act(() => pending.resolve([attachment]));
+    expect(byId('new-task-attachments-strip').textContent).not.toContain(attachment.name);
+    await click(queueOnly());
+    expect(vi.mocked(apiClient.createTask).mock.calls[0]![1].attachments).toBeUndefined();
+  });
+
   it('finishes the original draft if its save completes while viewing another workspace', async () => {
     const pending = Promise.withResolvers<TaskResponse>();
     vi.mocked(apiClient.createTask).mockReturnValueOnce(pending.promise);
