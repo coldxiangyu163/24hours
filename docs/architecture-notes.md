@@ -19,6 +19,18 @@ A human can append feedback to an open task. A suggestion carries context. A req
 
 Saving and sending are separate actions. Sending feedback from the drawer creates a tracked `human_note` with the original task ID. The daemon attaches saved feedback. The renderer keeps unsaved text local and keeps resolution drafts separate by feedback ID. Only a user's explicit recheck can move a populated draft to a new commit.
 
+The editor assigns a stable `clientRequestId` to a feedback submission. The daemon can return the existing entry without adding an event or demoting a task twice. A second intentional submission of the same text has a new ID. For a resolution, `expectedResolvedAt: null` means the entry was open when editing began. A timestamp identifies the answer being edited. The daemon checks this value as well as the Git HEAD. A conflicting answer returns `FEEDBACK_UPDATED`. An exact retry by the same actor is read-only.
+
+For a review, `expectedVerdictRevision` refers to the latest vote by the selected reviewer. New votes have independent revision IDs. Existing votes use their timestamps as a fallback. A different reviewer can still submit a parallel vote. The renderer retains the text when the candidate, reviewer, or vote changes and requires a fresh choice of decision. Direct developer notifications can wait for idle or startup. The intended developer, role, adapter and assignment are checked before recording the review. The notification does not change the assignee.
+
+### Review and merge receipts
+
+SQLite migration 28 adds `review_receipts`, keyed by task and request ID. For requests with an ID, the daemon commits the verdict and its initial receipt in the same transaction. Notification runs afterward. The completed receipt references the handoff so a subsequent read sees its current delivery status. A process interruption between those steps leaves a saved verdict with an unconfirmed notification. Deleting the task releases its receipts.
+
+The renderer sends the same ID in `clientRequestId` and the `Idempotency-Key` header. A repeated request with different content is a conflict. A read-only `GET /api/workspaces/:workspaceId/tasks/:taskId/review` with the header checks the previous result under the task review lock. A failed read keeps the editor in the unconfirmed state. Only a confirmed absence allows another submission. Earlier clients that omit the optional request ID and revision fields retain their previous review behavior.
+
+The local merge event records the candidate, previous target, resulting commit, strategy, actor, and checks observed at publication. Task detail exposes `mergeReceipt` even when the event falls outside the recent history page. The result commit may differ from the candidate for a merge commit or squash. The renderer never compares the recorded review to the new merge commit. A lost HTTP response triggers a task detail read. Recovery requires matching task, candidate, target, strategy and recorded result. It performs no second Git write. Older events without check details show only the available facts.
+
 In `adaptive` mode, an authenticated Advisor sets the review scope and verification requirement. The preview shows the rationale, candidate and target snapshot. A changed candidate or target requires a new decision. An explicit waiver cannot override task constraints or configured checks.
 
 ## Alerts and merge recovery
@@ -32,6 +44,16 @@ If Git succeeds and saving the merge fails, reopen or refresh Merge Gate while t
 **+ Task** in the top bar opens a dialog with a target workspace selector. **Transfer to another workspace** in the card or task details menu moves the task and its attachments to the destination inbox. Worktree changes, nonempty submodule directories, unmerged commits, terminal occupancy, and in-flight task operations can block transfer. Cleanup preserves checkouts and Git metadata referenced by task or handoff attachments. Deleting or transferring a task retires its number in the source workspace.
 
 Interactive creation saves a task to the inbox first. Assignment to Dev advances the card through the daemon. Agent handoffs from the board request draft protection, idle delivery and queueing for stopped recipients. A queued receipt indicates work left to deliver. Selecting a pending card can reveal the target terminal without starting it. The renderer reserves Shell adapters for manual task handling. The actual PTY write also checks whether a generated prompt would reach a command interpreter. Direct terminal input has a separate path. A recipient selected for a batch keeps its workspace, pane ID, role and adapter through retries. The daemon checks the selected role and client before and after worktree preparation.
+
+SQLite migration 27 stores `creation_request_id` on the task with a unique partial index per workspace. Lookup and task allocation share the same write transaction. A client can recover a lost reply with `GET /api/workspaces/:workspaceId/tasks/creation` and the original `Idempotency-Key`. Deletion releases the ID. The first assignment carries `creationRequestId` and rechecks the saved card under the task lock. It cannot silently dispatch an edited or already routed card. Independent batch rows have independent IDs.
+
+### Window drafts and host boundaries
+
+Task composition, incomplete checklist rows, feedback, evidence, and review text use `sessionStorage` scoped to the current connection and workspace. Task detail drafts also require the task ID and original creation time. The hosted login session supplies an opaque, non-credential draft scope in the initial HTML and session response. Sign-out or expiry invalidates pending writes. When storage is unavailable the editor warns that its in-memory fallback cannot survive a reload.
+
+Only a minimal recipient reference and attachment references are retained. The draft format excludes pane commands, environment variables, approval selections and merge confirmation. The palette enumerates draft keys and already saved task titles. It never indexes private draft text. A successful save removes only the relevant draft or batch row. Receipt checks can run after a reload, while recording decisions and sending messages still require an explicit action.
+
+The repository picker shares local filesystem detection with attachment handling. A browser, remote daemon or tunneled SSH session must use paths on the connected host. The connected OS determines the path example. A switch invalidates a pending picker or inspection and clears the previous host’s setup and trust selections.
 
 ### Repository configuration review
 
@@ -88,6 +110,8 @@ Authentication and browser hardening:
 - **Static isolation & headers**: Unauthenticated HTML requests receive a minimal self-contained login page without exposing renderer JS assets; `/assets/*` requires authentication. Static file resolution canonicalizes via `realpath`, blocks traversal (`..`, `\`, NUL, dotfiles, and symlink escapes), and emits strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on HTML and auth routes.
 
 The hosted login page supports both locales and displays the current host. It checks the session after login. On sign-out the renderer hides the workbench immediately. A lost response triggers a session check and exposes a retry if sign-out cannot be confirmed.
+
+The daemon negotiates Brotli, gzip or identity for authorized JavaScript and CSS under `/assets/`. Text bundles are streamed with backpressure, and caches receive `Vary: Accept-Encoding`. Small files normally use identity. HTML, login pages, API payloads and precompressed fonts bypass this path.
 
 ## Verified toolchain and ABI matrix
 

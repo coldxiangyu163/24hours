@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Keep multiple task drafts in one window. Resume unfinished batches, feedback, evidence and review text from the command palette across workspaces.
+- Inspect a local merge receipt with the candidate, previous target, resulting commit, review, verification and requirement count. Copy the delivery summary for handoff.
 - Search pending work across workspaces on the connected host. Return from a task or terminal to the previous search, scroll position and keyboard focus.
 - Pin a task checkout across files, search, working tree changes and commit history.
 - Inspect queues, withdraw one unwritten message, and check or restore an uncertain reminder from task activity. The three read-only CLI commands are `24h workspaces attention`, `24h panes queue <role-or-pane-id>` and `24h receipt <handoff-id>`.
@@ -18,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Show where repository paths and terminals resolve. Offer a native directory picker only for a local filesystem. Use the connected host’s path format in manual and AI-assisted setup.
+- Choose whether to notify a developer about requested changes. Queue an opted-in notification while the terminal is stopped or busy. Require a choice for unassigned tasks with several developers.
+- Stream Brotli or gzip for supported static Web UI bundles. Keep more of the task editor visible in short landscape windows.
 - Choose a specific developer or advisor during creation and batch retries. Feedback follows the assigned developer. Shell-only teams can save work and copy instructions manually.
 - Combine multiple status prompts on narrow screens and keep the terminal readable in landscape. The hosted sign-in page supports both languages and verifies login and logout outcomes.
 - Start with a task from the empty board. Show stopped or busy recipients before dispatch and retain saved cards after a failed batch handoff.
@@ -28,6 +33,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Recover lost task, feedback, review and local merge replies without replaying approvals. Preserve a deliberate Save to Inbox choice through retries.
+- Detect conflicting edits to feedback evidence and reviewer verdicts while allowing different reviewers to work in parallel. Preserve the focused field when a resolution changes remotely.
+- Prevent a late attachment selection from reaching a new draft and a delayed verification from reopening a completed merge preview.
 - Update visible delivery notices in place when a newer receipt arrives. Keep saved review decisions visible even if the notification fails.
 - Keep unresolved handoffs visible across history pagination. Reconcile delayed responses with newer delivery versions, including the last input chunk and submit key.
 - Stop workspace creation after a failed inspection. Recheck a changed configuration before allowing a new trust decision.

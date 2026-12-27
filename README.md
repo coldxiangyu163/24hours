@@ -38,9 +38,11 @@ Suppose you assign a developer to restore unsent drafts after a disconnect. Late
 | What do you need to know? | Where to look |
 | --- | --- |
 | Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Open a task or terminal and return to your filters and reading position. |
+| Where did I leave off? | Search for **draft** in the command palette to find drafts in this window by workspace or saved task title. Use **Start another task** to capture something urgent while keeping a longer draft. |
 | Who got the message? | Choose a recipient when creating a task. Open the terminal’s queue count to inspect and withdraw a message before writing starts. Other messages and the worktree stay in place. |
 | Which checkout am I reading? | Choose a task worktree in the companion panel. Files, search, changes and commit history share that directory. Select **Follow** to use the current terminal’s directory again. |
 | Did this commit address my request? | In **Overview**, compare the original requirement with its resolution and evidence. Suggestions are separate. A different candidate commit requires a fresh check. |
+| What actually landed? | Open **Changes & Merge** on a completed task. Compare the candidate, previous target and resulting commit. **Copy summary** includes the branches, commit IDs and checks recorded at merge time. |
 | What happened while I was away? | Open **Morning Digest** from the board, patrols or command palette for merges, reviews and patrol activity during a chosen time window. |
 
 ## Core Capabilities
@@ -100,10 +102,14 @@ pnpm build
 pnpm start
 ```
 
-1. Enter the Git repository path on the connected host. Check the detected branch. If inspection fails, choose **Check again** to retry with your entries intact.
+1. Check where the repository and terminals run. In a browser or SSH session, enter the Git repository path on that host. Check the detected branch. If inspection fails, choose **Check again** to retry with your entries intact.
 2. Review the team and its clients. If no coding CLI is available, choose **Use one terminal** for manual work. Rescan after installing a CLI. The board keeps generated instructions out of interactive shells.
 3. Create the workspace and select **+ Task**. Describe the goal and acceptance criteria. Pick a recipient or **Save to Inbox**. If a role has multiple members, choose one under **More options**.
 4. Return through **Pending items**. For an uncertain handoff, inspect the terminal before choosing **Mark as checked**. That clears the reminder across this host. To undo, open the receipt in task activity.
+
+**When interrupted**, choose **Keep draft** in the composer or **Keep draft and leave** while editing feedback, evidence or review text. Drafts belong to this window or tab session. If the storage warning appears, copy your text before reloading. Signing out of the web UI clears the app’s drafts in that tab.
+
+**When reviewing**, check the commit and choose a decision explicitly. You can request changes with or without notifying a developer. If several developers are available and none is assigned, the default is to save only the review. After a disconnection, use **Check receipt** before resubmitting.
 
 For hot-reload development, run `pnpm dev`. To run the built app detached in the background on Linux/macOS, run `pnpm app:start` (`bash scripts/24hours.sh start`).
 
