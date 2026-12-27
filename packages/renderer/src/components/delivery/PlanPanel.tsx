@@ -45,7 +45,7 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
   const [busy, setBusy] = useState(false);
   const id = plan.externalId;
   const step = plan.nextStepId;
-  const key = step + '/' + plan.expectedBaseSha;
+  const key = [step, plan.expectedBaseSha, plan.controlVersion].join('/');
   const toggle = useRef<HTMLButtonElement>(null);
   const previous = useRef(reveal);
   useEffect(() => {
@@ -75,8 +75,9 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
     setError(false);
     setConfirm(undefined);
     try {
+      const expectedControlVersion = plan.controlVersion;
       const next = await apiClient.managePlan(workspaceId, id, action === 'advance'
-        ? { action, stepId: step!, baseSha: plan.expectedBaseSha } : { action });
+        ? { action, stepId: step!, baseSha: plan.expectedBaseSha, expectedControlVersion } : { action, expectedControlVersion });
       if (next.externalId !== id || next.workspaceId !== workspaceId) throw new Error('PLAN_CHANGED');
       setDetail(next);
     } catch { setError(true); }
@@ -118,6 +119,7 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
         </button>}
     </div>}
     {expanded && <>
+      {plan.status !== 'completed' && <p className={small}>{t(plan.paused ? 'order.home.resumeHint' : 'order.home.pauseHint')}</p>}
       {!records && <code className={small}>{id}</code>}
       {!detail && !error && <p role="status">{t('common.loading')}</p>}
       {detail && <ol className="space-y-1.5">

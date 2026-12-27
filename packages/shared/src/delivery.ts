@@ -18,7 +18,7 @@ export type DeliveryItem = Pick<OrderReceipt,
 
 export type DeliveryPlan = Pick<PlanReceipt,
   'externalId' | 'goal' | 'status' | 'expectedBaseSha' | 'nextStepId' | 'activeStepId' | 'blockers' |
-  'autoAdvanceOnMerge' | 'paused'> & { completed: number; total: number; taskId?: string };
+  'autoAdvanceOnMerge' | 'paused' | 'controlVersion'> & { completed: number; total: number; taskId?: string };
 
 export function needsOrderDecision(order: Pick<DeliveryItem, 'waitingFor' | 'status' | 'blockers'>) {
   return !!order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status) ||
@@ -32,7 +32,7 @@ export function needsPlanDecision(plan: Pick<DeliveryPlan, 'paused' | 'status'>,
 export function summarizePlan(plan: PlanReceipt): DeliveryPlan {
   return {
     externalId: plan.externalId, goal: plan.goal, status: plan.status, expectedBaseSha: plan.expectedBaseSha,
-    nextStepId: plan.nextStepId, activeStepId: plan.activeStepId, paused: plan.paused,
+    nextStepId: plan.nextStepId, activeStepId: plan.activeStepId, paused: plan.paused, controlVersion: plan.controlVersion,
     autoAdvanceOnMerge: plan.autoAdvanceOnMerge, blockers: plan.blockers,
     completed: plan.steps.filter(s => s.status === 'merged').length, total: plan.steps.length,
     taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,

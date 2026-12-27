@@ -20,6 +20,7 @@ function classify(
   if (current.phase === 'waiting' && blockers.every(b => b === 'LANE_BUSY' || b === 'PLAN_PAUSED')) return ['waiting', 'start_when_available'];
   if (current.phase === 'waiting') return ['blocked', 'resolve_blocker'];
   if (blockers.some(b => b.endsWith('_UNCONFIRMED'))) return ['unknown', 'inspect_without_resending'];
+  if (current.phase === 'dispatching' && delivery.status === 'not_sent') return ['checking', 'prepare_assignment'];
   if (current.phase === 'baseline') return ['checking', 'await_reproduction'];
   if (current.phase === 'checking' && !blockers.includes('CHECK_UNCONFIRMED')) return ['checking', 'await_checks'];
   if (current.phase === 'dispatching' || current.phase === 'checking' ||
@@ -104,7 +105,7 @@ export async function readOrderReceipt(
       const occupied = waiting && task.status === 'inbox' ? waiting.laneOccupied() : store.orderLaneOccupied(workspace.id, task.id);
       if (occupied) blockers.add('LANE_BUSY');
     }
-    if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
+    if (current.phase === 'dispatching' && !store.preparingOrders.has(current.id)) blockers.add('DISPATCH_UNCONFIRMED');
     if (current.phase === 'baseline' && !store.runningOrderChecks.has(current.id)) blockers.add('BASELINE_UNCONFIRMED');
     if (current.phase === 'checking' && !store.runningOrderChecks.has(current.id)) blockers.add('CHECK_UNCONFIRMED');
     if (current.sendingReviewTo || (current.phase === 'review' && (independent.some(r => r.delivery.status === 'not_sent') ||
@@ -124,6 +125,10 @@ export async function readOrderReceipt(
         ]);
         currentHeadSha = head;
         if (target !== contract.baseSha || targetBranch !== workspace.defaultBranch) blockers.add('ORDER_BASE_CHANGED');
+        if (current.phase === 'waiting' && !record.history.length) {
+          if (head !== contract.baseSha) blockers.add('ORDER_HEAD_CHANGED');
+          if (dirty) blockers.add('WORKTREE_DIRTY');
+        }
         if (candidate) {
           if (dirty) blockers.add('WORKTREE_DIRTY');
           for (const code of orderBlockers(store, workspace, task, head, target, verificationPolicy(workspace))) blockers.add(code);
@@ -140,7 +145,9 @@ export async function readOrderReceipt(
       } catch {
         blockers.add('ORDER_GIT_UNKNOWN');
       }
-    } else if (candidate) blockers.add('ORDER_GIT_UNKNOWN');
+    } else if (candidate || current.phase === 'waiting' && (task.branchName || task.worktreePath || record.baseline)) {
+      blockers.add('ORDER_GIT_UNKNOWN');
+    }
   }
   const fresh = store.getOrder(contract.externalId);
   const latestTask = store.getTask(taskId);

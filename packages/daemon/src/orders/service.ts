@@ -149,7 +149,7 @@ export class WorkOrderService {
     return { owner, reviewers, advisor };
   }
 
-  async import(ws: WorkspaceConfig, raw: unknown, plan?: OrderRecord['plan']) {
+  async import(ws: WorkspaceConfig, raw: unknown, plan?: OrderRecord['plan'], planVersion?: number) {
     let contract;
     try { contract = parseWorkOrder(raw); }
     catch (error) { return invalid(error instanceof Error ? error.message : 'Invalid work order.'); }
@@ -162,6 +162,12 @@ export class WorkOrderService {
     await this.assertBase(ws, contract.baseSha);
     if (this.ctx.store.getWorkspace(ws.id)?.updatedAt !== ws.updatedAt) {
       conflict('ORDER_WORKSPACE_CHANGED', 'Read the current workspace before importing.');
+    }
+    if (plan) {
+      const latest = this.ctx.store.getPlan(plan.externalId);
+      if (!latest || latest.paused || (latest.controlVersion ?? 0) !== planVersion) {
+        conflict('PLAN_CHANGED', 'Review the latest plan before creating another step.');
+      }
     }
     const members = new Set([owner.paneId, ...reviewers.map(p => p.paneId)]);
     if (advisor) members.add(advisor.paneId);
@@ -249,6 +255,12 @@ export class WorkOrderService {
         conflict('ORDER_REVIEWER_CHANGED', 'A reviewer configuration changed.');
       }
       if (action === 'start' && onlyKeys(raw, ['attemptId'])) {
+        if (current.phase === 'waiting' && (task.worktreePath || task.branchName || order.baseline)) {
+          const prepared = await this.receipt(live, id);
+          if (prepared.attemptId !== current.id || !prepared.actions.includes('start')) {
+            conflict('ORDER_INPUT_STALE', 'Inspect the prepared checkout and the current order before starting.');
+          }
+        }
         if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
         return;
       }
@@ -303,12 +315,22 @@ export class WorkOrderService {
     const contract = executionContract(order);
     const { owner } = current;
     if (member(ws, owner.paneId, 'dev').adapterId !== owner.adapterId) conflict('ORDER_OWNER_CHANGED', 'The developer changed clients.');
+    const planId = !order.history.length && order.plan?.externalId;
+    const version = planId ? this.ctx.store.getPlan(planId)?.controlVersion ?? 0 : undefined;
+    const held = new Error('Plan paused before assignment');
+    const checkPause = () => {
+      if (!planId) return;
+      const plan = this.ctx.store.getPlan(planId);
+      if (!plan || plan.paused || (plan.controlVersion ?? 0) !== version) throw held;
+    };
     let sending = false;
     // Reserve before the first await. No recovery path automatically repeats this write.
     current.phase = 'dispatching';
     this.save(order);
+    this.ctx.store.preparingOrders.add(current.id);
     try {
       await this.assertBase(ws, contract.baseSha);
+      checkPause();
       const measured = contract.acceptance.filter(c => c.metric);
       if (measured.length && !order.baseline) {
         current.phase = 'baseline';
@@ -317,6 +339,7 @@ export class WorkOrderService {
           this.save(order);
           const task = this.ctx.store.getTask(order.taskId)!;
           const prepared = await this.ctx.gitManager.ensureTaskWorktree(ws, task);
+          checkPause();
           order.baseline = await this.ctx.gitManager.measureOrderBaseline(ws, prepared.task, contract);
           const fresh = this.ctx.store.getWorkspace(ws.id);
           if (!fresh || !orderPolicyCurrent(order, fresh, verificationPolicy(fresh)) || fresh.defaultBranch !== order.targetBranch) {
@@ -334,6 +357,7 @@ export class WorkOrderService {
         current.phase = 'dispatching';
         this.save(order);
       }
+      checkPause();
       current.appliedRules = await rulesForOrder(this.ctx, ws, contract.allowedPaths, contract.baseSha);
       if (current.appliedRules.length) this.save(order);
       const brief = [
@@ -353,6 +377,7 @@ export class WorkOrderService {
         'Commit in the assigned worktree. Submit using 24h orders submit ' + contract.externalId +
           ' --attempt ' + current.id + ' --sha <full HEAD> --message <summary> [--risk <uncovered>]. Do not dispatch or merge separately.',
       ];
+      checkPause();
       sending = true;
       const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
         kind: 'assign', toPaneId: owner.paneId, expectedRecipient: { role: 'dev', adapterId: owner.adapterId },
@@ -362,9 +387,13 @@ export class WorkOrderService {
         sending = false;
         if (!prepared.worktreePath || !prepared.branchName) return conflict('ORDER_CHECKOUT_MISSING', 'Check the assigned worktree.');
         await this.ctx.gitManager.assertCheckout(ws.repoPath, prepared.worktreePath, prepared.branchName);
-        const head = await this.ctx.gitManager.getHeadSha(prepared.worktreePath);
+        const [head, dirty] = await Promise.all([
+          this.ctx.gitManager.getHeadSha(prepared.worktreePath),
+          this.ctx.gitManager.hasWorkingTreeChanges(prepared.worktreePath),
+        ]);
         await this.assertBase(ws, contract.baseSha);
         if (head !== (expectedHead ?? contract.baseSha)) conflict('ORDER_HEAD_CHANGED', 'Review the prepared checkout.');
+        if (dirty) conflict('WORKTREE_DIRTY', 'Inspect the changes made during checkout preparation.');
         const latest = this.ctx.store.getWorkspace(ws.id);
         if (!latest || latest.defaultBranch !== order.targetBranch || !orderPolicyCurrent(order, latest, verificationPolicy(latest))) {
           return conflict('ORDER_POLICY_CHANGED', 'The target or verification policy changed during preparation.');
@@ -374,16 +403,27 @@ export class WorkOrderService {
             order.reviewers.some(p => !orderMemberMatches(order, latest, p, 'review'))) {
           conflict('ORDER_REVIEWER_CHANGED', 'An assigned reviewer changed during preparation.');
         }
+        checkPause();
+        this.ctx.store.preparingOrders.delete(current.id);
         sending = true;
       });
       current.assignment = handoff.id;
       current.phase = 'assigned';
       this.save(order);
     } catch (error) {
+      // Only the explicit pre-write fence can return the order to waiting.
+      // Keep any completed baseline and prepared checkout. Unknown writes stay unknown.
+      if (!sending && error === held) {
+        order.current = newAttempt(owner);
+        this.save(order);
+        return;
+      }
       if (!sending) current.phase = 'blocked';
       current.reason = error instanceof DaemonHttpError ? error.code :
         current.phase === 'blocked' ? 'BASELINE_UNCONFIRMED' : 'DISPATCH_UNCONFIRMED';
       this.save(order);
+    } finally {
+      this.ctx.store.preparingOrders.delete(current.id);
     }
   }
 

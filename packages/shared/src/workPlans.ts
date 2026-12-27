@@ -30,6 +30,8 @@ export interface PlanReceipt {
   expectedBaseSha: string;
   autoAdvanceOnMerge: boolean;
   paused: boolean;
+  /** Increments on each actual pause or resume. Older snapshots omit zero. */
+  controlVersion?: number;
   status: 'preview' | 'ready' | 'working' | 'blocked' | 'completed';
   blockers: string[];
   nextStepId?: string;

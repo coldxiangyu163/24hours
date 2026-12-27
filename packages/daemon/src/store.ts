@@ -104,6 +104,7 @@ export interface TeamDraftApplyStoreResult {
 export class DaemonStore {
   // In-memory liveness is deliberately lost on restart. An interrupted check has an unknown outcome.
   readonly runningOrderChecks = new Set<string>();
+  readonly preparingOrders = new Set<string>();
   private readonly database: DaemonDatabase;
   private readonly stmtCache = new Map<string, StatementSync>();
   private readonly panesWithPermissionAlerts = new Set<string>();
@@ -987,9 +988,7 @@ export class DaemonStore {
   }
   reservePlan(record: orders.PlanRecord) { return orders.reservePlan(this.ctx, record); }
   planReservation(id: string) { return orders.planReservation(this.ctx, id); }
-  setPlanPaused(id: string, paused: boolean) {
-    this.stmt('UPDATE work_plans SET paused = ? WHERE external_id = ?').run(+paused, id);
-  }
+  setPlanPaused(record: orders.PlanRecord, paused: boolean) { orders.setPlanPaused(this.ctx, record, paused); }
 
   pendingOrderNote(taskId: string) {
     return !!this.stmt(`SELECT 1 FROM handoffs WHERE task_id = ? AND kind = 'human_note' AND

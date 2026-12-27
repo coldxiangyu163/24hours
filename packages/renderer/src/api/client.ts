@@ -763,8 +763,8 @@ export class DaemonApiClient {
     return this.request(API_ROUTES.plan(workspaceId, id), { cache: 'no-store', signal });
   }
 
-  managePlan(workspaceId: string, id: string, request: { action: 'advance'; stepId: string; baseSha: string } |
-    { action: 'pause' | 'resume' }): Promise<PlanReceipt> {
+  managePlan(workspaceId: string, id: string, request: { expectedControlVersion?: number } & (
+    { action: 'advance'; stepId: string; baseSha: string } | { action: 'pause' | 'resume' })): Promise<PlanReceipt> {
     const { action, ...data } = request;
     return this.request(API_ROUTES.plan(workspaceId, id) + '/' + action, { method: 'POST', body: JSON.stringify(data) });
   }

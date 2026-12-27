@@ -60,7 +60,7 @@ export class WorkPlanService {
     this.assertPolicy(ws, record);
     const { created } = this.ctx.store.reservePlan(record);
     const receipt = created
-      ? await this.advance(ws, contract.externalId, contract.steps[0]!.externalId, contract.baseSha)
+      ? await this.advance(ws, contract.externalId, contract.steps[0]!.externalId, contract.baseSha, 0)
       : await this.show(ws, contract.externalId);
     return { created, receipt };
   }
@@ -112,9 +112,7 @@ export class WorkPlanService {
       }
     }
     const complete = !activeStepId && !pending && !blockers.size;
-    const latest = this.find(ws, id);
     if (!complete) {
-      if (latest.paused) blockers.add('PLAN_PAUSED');
       try { this.assertPolicy(ws, record); } catch { blockers.add('PLAN_POLICY_CHANGED'); }
       try {
         const target = await (read?.head(targetBranch) ?? this.ctx.gitManager.getHeadSha(ws.repoPath, 'refs/heads/' + targetBranch));
@@ -123,32 +121,40 @@ export class WorkPlanService {
         }
       } catch { blockers.add('PLAN_TARGET_UNKNOWN'); }
     }
+    const latest = this.find(ws, id);
+    if (!complete && latest.paused) blockers.add('PLAN_PAUSED');
     if (!activeStepId && pending && !blockers.size) pending.status = 'eligible';
     return {
       schema: PLAN_RECEIPT_SCHEMA, workspaceId: ws.id, externalId: id, goal: contract.goal, targetBranch,
       baseSha: contract.baseSha, expectedBaseSha, autoAdvanceOnMerge: contract.autoAdvanceOnMerge, paused: latest.paused,
+      controlVersion: latest.controlVersion ?? 0,
       status: complete ? 'completed' : blockers.size ? 'blocked' : activeStepId ? 'working' : 'ready',
       blockers: [...blockers], nextStepId: pending?.status === 'eligible' ? pending.externalId : undefined, activeStepId, steps,
     };
   }
 
-  async pause(ws: WorkspaceConfig, id: string, paused: boolean) {
-    this.find(ws, id);
-    this.ctx.store.setPlanPaused(id, paused);
+  async pause(ws: WorkspaceConfig, id: string, paused: boolean, expectedVersion?: number) {
+    const record = this.find(ws, id);
+    if (record.paused !== paused && expectedVersion !== undefined && expectedVersion !== (record.controlVersion ?? 0)) {
+      throw new DaemonHttpError(409, 'PLAN_CHANGED', 'Read the current pause state before changing it.');
+    }
+    this.ctx.store.setPlanPaused(record, paused);
     return this.show(ws, id);
   }
 
-  async advance(ws: WorkspaceConfig, id: string, stepId: string, baseSha: string) {
+  async advance(ws: WorkspaceConfig, id: string, stepId: string, baseSha: string, expectedVersion?: number) {
+    const version = expectedVersion ?? this.find(ws, id).controlVersion ?? 0;
     const before = await this.show(ws, id);
     const step = before.steps.find(s => s.externalId === stepId);
     if (step?.taskId && step.baseSha === baseSha) return before;
+    if (version !== before.controlVersion) throw new DaemonHttpError(409, 'PLAN_CHANGED', 'Review this step after the pause.');
     if (!step || before.nextStepId !== stepId || before.expectedBaseSha !== baseSha) {
       throw new DaemonHttpError(409, 'PLAN_NOT_ELIGIBLE', 'Check the active step, confirmed merges and current input revision.');
     }
     const record = this.find(ws, id);
     this.assertPolicy(ws, record);
     const item = record.contract.steps.find(s => s.externalId === stepId)!;
-    await this.orders.import(ws, stepOrder(item, baseSha), { externalId: id, goal: record.contract.goal, dependsOn: item.dependsOn });
+    await this.orders.import(ws, stepOrder(item, baseSha), { externalId: id, goal: record.contract.goal, dependsOn: item.dependsOn }, version);
     return this.show(ws, id);
   }
 
@@ -162,6 +168,6 @@ export class WorkPlanService {
     const following = index >= 0 ? plan.contract.steps[index + 1] : undefined;
     if (!following || this.ctx.store.getOrder(following.externalId)) return;
     const receipt = await this.show(ws, id);
-    if (receipt.nextStepId === following.externalId) await this.advance(ws, id, following.externalId, receipt.expectedBaseSha);
+    if (receipt.nextStepId === following.externalId) await this.advance(ws, id, following.externalId, receipt.expectedBaseSha, plan.controlVersion ?? 0);
   }
 }

@@ -29,7 +29,8 @@ export function reviewKey(attemptId: string, paneId: string) {
 }
 
 export function orderTransport(store: DaemonStore, record: OrderRecord, member: OrderMember, id?: string): OrderTransport {
-  if (!id) return { status: ['waiting', 'baseline', 'blocked'].includes(record.current.phase) ? 'not_sent' : 'unknown' };
+  if (!id) return { status: store.preparingOrders.has(record.current.id) ||
+    ['waiting', 'baseline', 'blocked'].includes(record.current.phase) ? 'not_sent' : 'unknown' };
   const handoff = store.getHandoff(id);
   if (!handoff || handoff.workspaceId !== record.workspaceId || handoff.taskId !== record.taskId ||
       handoff.toPaneId !== member.paneId) return { id, status: 'unknown' };

@@ -126,9 +126,13 @@ Use [plan.json](./plan.json) to specify the goal, starting revision, prerequisit
 24h orders show studio.titles.parse -w "$WORKSPACE_ID" --json
 ```
 
-The server reserves all business IDs together and sorts steps in dependency order. A repeated file must have an explicit predecessor. Work on a local target stays serial even across independent steps. A signed-off candidate alone cannot start a dependent task. After a local merge, read `nextStepId` and `expectedBaseSha`. Supply both to `24h plans advance <plan-id> <next-step-id> --sha <expected-base-sha>`. With squash or merge commits the resulting target SHA can differ from the reviewed candidate.
+The server reserves all business IDs together and sorts steps in dependency order. A repeated file must have an explicit predecessor. Work on a local target stays serial even across independent steps. A signed-off candidate alone cannot start a dependent task. After a local merge, read `nextStepId`, `expectedBaseSha` and `controlVersion` together. Use `24h plans advance <plan-id> <next-step-id> --sha <expected-base-sha> --plan-version <controlVersion>`. With squash or merge commits the resulting target SHA can differ from the reviewed candidate.
 
 Set `autoAdvanceOnMerge` to true only to authorize the immediate next step after each matching local merge. This never authorizes merging, changing providers or rerunning a lost operation. Use `24h plans pause <plan-id>` to block new steps. Resuming with `24h plans resume <plan-id>` or restarting the daemon never replays missed events. A changed target, team or check policy requires inspection.
+
+A pause can still hold a new step while its worktree or initial measurement is being prepared. Instructions already placed in a terminal queue stay there. Review that queue separately if you want to withdraw one. After resuming, read the held order again and explicitly start it with its new `attemptId`. A recorded baseline is reused after verifying the prepared checkout. Pending edits or a different commit prevent dispatch.
+
+`pause`, `resume` and `advance` accept the optional `--plan-version` flag. Supply the `controlVersion` from the last read to prevent a delayed request from changing a newer decision. This version advances on each actual pause or resume, even if the target SHA and the next step stay the same. A rejected request requires another read. Do not automatically resend it.
 
 ## Read local team capacity
 

@@ -2,6 +2,7 @@ import { DELIVERY_RECORD_PAGE_SIZE } from '@24hours/shared';
 import type {
   OrderCompletion, OrderFile, OrderMeasurement, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder, WorkPlan,
 } from '@24hours/shared';
+import { newId } from '../../execUtil.js';
 import { DaemonHttpError } from '../../errors.js';
 import type { StoreContext } from '../context.js';
 import { recordFact } from './deliveryFacts.js';
@@ -145,6 +146,7 @@ export interface PlanRecord {
   targetBranch: string;
   policy: string;
   paused: boolean;
+  controlVersion?: number;
 }
 
 export function planReservation(ctx: StoreContext, id: string) {
@@ -157,6 +159,28 @@ function decodePlan(row: { record_json?: unknown; paused?: unknown } | undefined
 
 export function findPlan(ctx: StoreContext, id: string) {
   return decodePlan(ctx.stmt('SELECT record_json, paused FROM work_plans WHERE external_id = ?').get(id));
+}
+
+export function setPlanPaused(ctx: StoreContext, record: PlanRecord, paused: boolean) {
+  if (record.paused === paused) return;
+  ctx.runInTransaction(() => {
+    const { contract } = record;
+    const updated = { ...record, paused, controlVersion: (record.controlVersion ?? 0) + 1 };
+    const result = ctx.stmt(`UPDATE work_plans SET paused = ?, record_json = ? WHERE external_id = ?
+      AND workspace_id = ? AND COALESCE(json_extract(record_json, '$.controlVersion'), 0) = ?`)
+      .run(+paused, JSON.stringify(updated), contract.externalId, record.workspaceId, record.controlVersion ?? 0);
+    if (!result.changes) throw new DaemonHttpError(409, 'PLAN_CHANGED', 'Read the current plan before continuing.');
+    if (!paused) return;
+    // An old start button must not revive an idle step after a pause/resume.
+    // Preparation in progress owns its own task lock and rotates its token at the last pre-write check.
+    for (const step of contract.steps) {
+      const order = findOrder(ctx, step.externalId);
+      if (order?.plan?.externalId !== contract.externalId || order.current.phase !== 'waiting' ||
+          order.current.assignment || order.history.length) continue;
+      order.current.id = newId('attempt');
+      saveOrder(ctx, order);
+    }
+  });
 }
 
 export function listPlans(ctx: StoreContext, workspaceId: string, limit = -1) {

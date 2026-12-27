@@ -4951,7 +4951,7 @@ it('checks a plan without importing, pins its next step and rejects missing or s
         const path = new URL(String(url)).pathname;
         calls.push({ method: init?.method ?? '', url: path, body: init?.body && JSON.parse(String(init.body)) });
         return Response.json({ ...input, expectedBaseSha: baseSha, workspaceId: 'workspace',
-          schema: '24hours.plan-receipt.v1', blockers: [], status: path.endsWith('/check') ? 'preview' : 'ready',
+          schema: '24hours.plan-receipt.v1', controlVersion: 2, blockers: [], status: path.endsWith('/check') ? 'preview' : 'ready',
           targetBranch: 'main', nextStepId: input.steps[0]!.externalId, steps: [{ ...input.steps[0], status: 'eligible' }] });
       },
     });
@@ -4976,6 +4976,18 @@ it('checks a plan without importing, pins its next step and rejects missing or s
     expect((await run('advance', externalId, 'studio.fix', '--sha', 'main')).code).toBe(2);
     expect((await run('check', '--file', 'plan.json', '--force')).code).toBe(2);
     expect(calls).toHaveLength(6);
+    expect((await run('show', externalId)).text).toContain('Plan controls: 2');
+    expect((await run('advance', externalId, 'studio.fix', '--sha', baseSha, '--plan-version', '0')).code).toBe(0);
+    expect(calls.at(-1)?.body).toEqual({ stepId: 'studio.fix', baseSha, expectedControlVersion: 0 });
+    for (const action of ['pause', 'resume']) {
+      expect((await run(action, externalId, '--plan-version=2')).code).toBe(0);
+      expect(calls.at(-1)?.body).toEqual({ expectedControlVersion: 2 });
+    }
+    for (const invalid of ['1.2', '-1', '1x', '001', '9007199254740992']) {
+      expect((await run('resume', externalId, '--plan-version=' + invalid)).code).toBe(2);
+    }
+    expect((await run('show', externalId, '--plan-version=0')).code).toBe(2);
+    expect(calls).toHaveLength(10);
     expect((await run('show', 'another-plan')).code).toBe(1);
   } finally {
     rmSync(cwd, { recursive: true, force: true });

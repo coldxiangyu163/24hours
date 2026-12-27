@@ -94,7 +94,11 @@ node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" < receipt.json
 24h plans show studio.titles -w "$WORKSPACE_ID" --json
 ```
 
-预检不会建卡或运行检查。默认手动推进。确认本地合并后，读取 `nextStepId` 和 `expectedBaseSha`，用 `24h plans advance <计划编号> <步骤编号> --sha <输入提交>` 继续。只有在导入时显式设置 `autoAdvanceOnMerge: true`，匹配的本地合并事件才会触发下一步。暂停期间错过的合并不会在恢复或重启时自动重放。计划推进无需另设轮询任务。
+预检不会建卡或运行检查。默认手动推进。确认本地合并后，从同一次查询读取 `nextStepId`、`expectedBaseSha` 和 `controlVersion`，用 `24h plans advance <计划编号> <步骤编号> --sha <输入提交> --plan-version <controlVersion>` 继续。只有在导入时显式设置 `autoAdvanceOnMerge: true`，匹配的本地合并事件才会触发下一步。暂停期间错过的合并不会在恢复或重启时自动重放。计划推进无需另设轮询任务。
+
+当系统还在创建工作树或测量修前结果时，暂停也能拦住新步骤。已经进入终端队列的指令会保留，如需撤回，请单独核对队列。解除暂停后，重新查看被拦下的委托，按新的 `attemptId` 明确启动。工作树仍在原提交且没有未提交改动时，可沿用已完成的修前测量。
+
+`pause`、`resume` 和 `advance` 都接受可选的 `--plan-version`。建议填入上次查询的 `controlVersion`，防止迟到的请求覆盖后来作出的决定。每次实际暂停或恢复都会让版本递增，即使目标提交和下一步都没有变。请求被拒绝后先重新读取，避免自动重发。
 
 ## 设置可测量的通过条件
 

@@ -51,6 +51,7 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--reuse',
   '--caller',
   '--sha',
+  '--plan-version',
   '--attempt',
   '--channel',
   '--skill-tag',

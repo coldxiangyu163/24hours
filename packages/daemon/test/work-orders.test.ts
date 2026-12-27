@@ -762,6 +762,87 @@ describe('work plan intake and advancement', () => {
     expect(f.store.countHandoffs(f.ws.id)).toBe(0);
   });
 
+  it.each([false, true])('holds a prepared checkout when a plan pauses before sending (immediate resume %s)', async resume => {
+    const f = await setupPlan();
+    const git = f.daemon.gitManager;
+    const prepare = git.ensureTaskWorktree.bind(git);
+    let original: OrderReceipt | undefined;
+    vi.spyOn(git, 'ensureTaskWorktree').mockImplementationOnce(async (...args) => {
+      const ready = await prepare(...args);
+      original = await f.show();
+      expect(original).toMatchObject({ status: 'checking', delivery: { status: 'not_sent' }, next: 'prepare_assignment' });
+      await f.call(f.path + '/pause', { expectedControlVersion: 0 });
+      if (resume) await f.call(f.path + '/resume', { expectedControlVersion: 1 });
+      return ready;
+    });
+    const first = await f.call(f.collection, f.plan);
+    expect(first.status).toBe(201);
+    expect(original).toBeDefined();
+    const held = await f.show();
+    expect(held.attemptId).not.toBe(original!.attemptId);
+    expect(held).toMatchObject({ taskId: original!.taskId, status: 'waiting', attempt: 1, history: [],
+      delivery: { status: 'not_sent' }, blockers: resume ? [] : ['PLAN_PAUSED'] });
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+    expect(f.store.preparingOrders.size).toBe(0);
+    if (!resume) await f.call(f.path + '/resume', { expectedControlVersion: 1 });
+    const extra = join(f.store.getTask(held.taskId)!.worktreePath!, 'added-while-paused.txt');
+    writeFileSync(extra, 'Review me first');
+    expect(await f.show()).toMatchObject({ status: 'blocked', blockers: ['WORKTREE_DIRTY'], actions: [] });
+    expect((await f.action('start', { attemptId: held.attemptId })).status).toBe(409);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+    rmSync(extra);
+    expect((await f.action('start', { attemptId: original!.attemptId })).status).toBe(409);
+    const results = await Promise.all(Array.from({ length: 3 }, () => f.action('start', { attemptId: held.attemptId })));
+    expect(results.every(r => r.status === 200)).toBe(true);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(1);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+    const assigned = await f.show();
+    expect(assigned.status).toBe('dispatched');
+    await f.call(f.path + '/pause', { expectedControlVersion: 2 });
+    expect((await f.show()).delivery.id).toBe(assigned.delivery.id);
+  });
+
+  it('keeps a completed baseline when the plan pauses during measurement', async () => {
+    const f = await setup(false, "console.log('24H_METRIC incorrect 2')");
+    const { schema: _, executor, baseSha, ...item } = f.order;
+    const plan = { schema: '24hours.plan.v1', executor, baseSha, goal: 'Correct the titles', externalId: 'measured',
+      autoAdvanceOnMerge: true, steps: [{ ...item, dependsOn: [] }] };
+    const path = API_ROUTES.plan(f.ws.id, plan.externalId);
+    const measure = f.daemon.gitManager.measureOrderBaseline.bind(f.daemon.gitManager);
+    const checks = vi.spyOn(f.daemon.gitManager, 'measureOrderBaseline').mockImplementationOnce(async (...args) => {
+      const measured = await measure(...args);
+      await f.call(path + '/pause', {});
+      await f.call(path + '/resume', {});
+      return measured;
+    });
+    expect((await f.call(API_ROUTES.plans(f.ws.id), plan)).status).toBe(201);
+    const held = await f.show();
+    expect(held).toMatchObject({ status: 'waiting', actions: ['start'], measurements: [{ baseline: 2 }] });
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+    expect((await f.action('start', { attemptId: held.attemptId })).status).toBe(200);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(1);
+  });
+
+  it('prevents stale advances and control requests from undoing newer decisions', async () => {
+    const f = await setupPlan();
+    await f.call(f.collection, f.plan);
+    const head = await f.merge(await f.approve());
+    expect((await f.call(f.path + '/pause', { expectedControlVersion: -1 })).status).toBe(400);
+    const pause = () => f.call(f.path + '/pause', { expectedControlVersion: 0 });
+    expect((await pause()).data).toMatchObject({ paused: true, controlVersion: 1 });
+    expect((await pause()).data).toMatchObject({ paused: true, controlVersion: 1 });
+    expect((await f.call(f.path + '/resume', { expectedControlVersion: 1 })).data).toMatchObject({ paused: false, controlVersion: 2 });
+    expect((await pause()).status).toBe(409);
+    const start = { baseSha: head, stepId: f.finish.externalId };
+    expect((await f.call(f.path + '/advance', { ...start, expectedControlVersion: 0 })).status).toBe(409);
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    const next = { ...start, expectedControlVersion: 2 };
+    expect((await f.call(f.path + '/advance', next)).status).toBe(200);
+    expect((await f.call(f.path + '/advance', next)).status).toBe(200);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: f.store.getOrder(f.finish.externalId)!.taskId })).toBe(1);
+  });
+
   it('never offers a paused step for dispatch when the local target becomes free', async () => {
     const f = await setupPlan();
     const busy = f.store.createTask(f.ws.id, { title: 'Prior task', status: 'active' })!;
@@ -774,6 +855,8 @@ describe('work plan intake and advancement', () => {
     expect((await f.action('start', { attemptId: queued.attemptId })).status).toBe(409);
     await f.call(f.path + '/resume', {});
     expect(await f.show()).toMatchObject({ status: 'waiting', blockers: [], actions: ['start'] });
+    expect((await f.show()).attemptId).not.toBe(queued.attemptId);
+    expect((await f.action('start', { attemptId: queued.attemptId })).status).toBe(409);
     expect(f.store.countHandoffs(f.ws.id, { taskId: queued.taskId })).toBe(0);
   });
 

@@ -9,9 +9,11 @@ import type { CliCommandContext } from './context.js';
 export async function handlePlansCommand({ client, globals, env, cwd, rest, options, printOutput }: CliCommandContext) {
   const [action, id, step] = rest;
   const intake = action === 'import' || action === 'check';
+  const allowed = intake ? ['file'] : action === 'advance' ? ['sha', 'plan-version']
+    : action === 'pause' || action === 'resume' ? ['plan-version'] : [];
   if (!action || !['check', 'import', 'show', 'advance', 'pause', 'resume'].includes(action) ||
       rest.length !== (intake ? 1 : action === 'advance' ? 3 : 2) ||
-      Object.keys(options).some(k => k !== (intake ? 'file' : action === 'advance' ? 'sha' : undefined))) {
+      Object.keys(options).some(k => !allowed.includes(k))) {
     throw new CliUsageError('Use 24h plans check|import|show|advance|pause|resume. See 24h help.');
   }
   let expectedId: string;
@@ -29,11 +31,16 @@ export async function handlePlansCommand({ client, globals, env, cwd, rest, opti
   } else {
     if (!validOrderId(id)) throw new CliUsageError('Provide a plan ID.');
     expectedId = id;
+    const version = getStringOption(options, 'plan-version');
+    if (version !== undefined && (!/^(0|[1-9][0-9]*)$/.test(version) || !Number.isSafeInteger(Number(version)))) {
+      throw new CliUsageError('Use --plan-version <controlVersion> from plans show.');
+    }
+    const condition = version === undefined ? {} : { expectedControlVersion: Number(version) };
     if (action === 'advance') {
       const baseSha = getStringOption(options, 'sha');
       if (!fullOrderSha(baseSha) || !validOrderId(step)) throw new CliUsageError('Use nextStepId and --sha <expectedBaseSha> from plans show.');
-      body = { stepId: step, baseSha };
-    } else if (action !== 'show') body = {};
+      body = { stepId: step, baseSha, ...condition };
+    } else if (action !== 'show') body = condition;
   }
   const ws = await client.resolveWorkspaceId(globals, env, cwd);
   const path = intake ? API_ROUTES.plans(ws) + (action === 'check' ? '/check' : '') :
@@ -46,6 +53,7 @@ export async function handlePlansCommand({ client, globals, env, cwd, rest, opti
     result.externalId + '  ' + result.status + '  ' + result.goal,
     result.targetBranch + ' @ ' + result.expectedBaseSha + (result.paused ? '  paused' :
       result.autoAdvanceOnMerge ? '  advance on local merge' : '  manual advancement'),
+    ...(result.controlVersion !== undefined ? ['Plan controls: ' + result.controlVersion] : []),
     ...result.steps.map((s, i) => (i + 1) + '. ' + s.externalId + '  [' + s.status + '] ' + s.goal +
       '  → ' + (s.ownerPaneId ?? s.developerPaneId) + (s.dependsOn.length ? '  after ' + s.dependsOn.join(', ') : '') +
       (s.mergedSha ? '  merged ' + s.mergedSha : '')),
