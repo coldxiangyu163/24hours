@@ -1,23 +1,10 @@
-import { createHash } from 'node:crypto';
 import {
-  PLAN_RECEIPT_SCHEMA, parseWorkPlan, stepOrder, type OrderReceipt, type PlanReceipt, type WorkPlan, type WorkspaceConfig,
+  PLAN_RECEIPT_SCHEMA, parseWorkPlan, stepOrder, type OrderReceipt, type PlanReceipt, type PlanStepPreview, type WorkPlan, type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
-import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
-import { verificationPolicy } from '../gitManager.js';
+import { inspectInput, planPolicy } from './preview.js';
 import { matchPlan, type PlanRecord } from '../store/domains/orders.js';
 import { WorkOrderService, type Services } from './service.js';
-
-export function planPolicy(ws: WorkspaceConfig, plan: Pick<WorkPlan, 'steps'>) {
-  const participants = new Set(plan.steps.flatMap(s => [s.developerPaneId, ...s.reviewerPaneIds, s.advisorPaneId]));
-  const team = ws.panes.filter(p => participants.has(p.id) || p.role === 'review').map(p =>
-    [p.id, computePaneStartupConfigSignature(p)])
-    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  return createHash('sha256').update(JSON.stringify([
-    ws.repoPath, ws.defaultBranch, ws.worktreeEnabled, ws.repoConfigTrusted, ws.worktreeSetupCommand, ws.worktreeLinkPaths,
-    ws.reviewMode, ws.maxReviewRounds, ws.mergeAuthority, verificationPolicy(ws), team,
-  ])).digest('hex');
-}
 
 export class WorkPlanService {
   private readonly orders: WorkOrderService;
@@ -29,7 +16,7 @@ export class WorkPlanService {
     return plan;
   }
 
-  async intake(ws: WorkspaceConfig, raw: unknown, preview = false) {
+  async intake(ws: WorkspaceConfig, raw: unknown, preview = false, deferStart = false) {
     let contract: WorkPlan;
     try { contract = parseWorkPlan(raw); }
     catch (error) { throw new DaemonHttpError(400, 'INVALID_PLAN', error instanceof Error ? error.message : 'Invalid plan.'); }
@@ -60,7 +47,7 @@ export class WorkPlanService {
     this.assertPolicy(ws, record);
     const { created } = this.ctx.store.reservePlan(record);
     const receipt = created
-      ? await this.advance(ws, contract.externalId, contract.steps[0]!.externalId, contract.baseSha, 0)
+      ? await this.advance(ws, contract.externalId, contract.steps[0]!.externalId, contract.baseSha, { expectedVersion: 0, deferStart })
       : await this.show(ws, contract.externalId);
     return { created, receipt };
   }
@@ -142,8 +129,30 @@ export class WorkPlanService {
     return this.show(ws, id);
   }
 
-  async advance(ws: WorkspaceConfig, id: string, stepId: string, baseSha: string, expectedVersion?: number) {
-    const version = expectedVersion ?? this.find(ws, id).controlVersion ?? 0;
+  async previewNext(ws: WorkspaceConfig, id: string): Promise<PlanStepPreview> {
+    const before = await this.show(ws, id);
+    const record = this.find(ws, id);
+    const step = record.contract.steps.find(s => s.externalId === before.nextStepId);
+    if (!step || before.status !== 'ready' || record.paused || (record.controlVersion ?? 0) !== before.controlVersion) {
+      throw new DaemonHttpError(409, 'PLAN_NOT_ELIGIBLE', 'Read the latest plan before inspecting the next step.');
+    }
+    const control = { planId: id, controlVersion: record.controlVersion ?? 0 };
+    const document = stepOrder(step, before.expectedBaseSha);
+    const preview = await inspectInput(this.ctx, ws, document, control);
+    const latest = this.find(ws, id);
+    this.assertPolicy(ws, latest);
+    if (latest.paused || (latest.controlVersion ?? 0) !== control.controlVersion || this.ctx.store.getOrder(step.externalId)) {
+      throw new DaemonHttpError(409, 'PLAN_CHANGED', 'Review the current plan before starting a step.');
+    }
+    return { ...preview, document, ...control };
+  }
+
+  async advance(ws: WorkspaceConfig, id: string, stepId: string, baseSha: string, options: {
+    expectedVersion?: number; stamp?: string; deferStart?: boolean;
+  } = {}) {
+    const { stamp } = options;
+    let deferStart = options.deferStart;
+    const version = options.expectedVersion ?? this.find(ws, id).controlVersion ?? 0;
     const before = await this.show(ws, id);
     const step = before.steps.find(s => s.externalId === stepId);
     if (step?.taskId && step.baseSha === baseSha) return before;
@@ -154,7 +163,15 @@ export class WorkPlanService {
     const record = this.find(ws, id);
     this.assertPolicy(ws, record);
     const item = record.contract.steps.find(s => s.externalId === stepId)!;
-    await this.orders.import(ws, stepOrder(item, baseSha), { externalId: id, goal: record.contract.goal, dependsOn: item.dependsOn }, version);
+    const document = stepOrder(item, baseSha);
+    if (stamp !== undefined) {
+      const preview = await inspectInput(this.ctx, ws, document, { planId: id, controlVersion: version });
+      deferStart = preview.waiting;
+      if (preview.stamp !== stamp) throw new DaemonHttpError(409, 'INTAKE_CHANGED', 'Inspect this step again before starting.');
+    }
+    await this.orders.import(ws, document, {
+      plan: { externalId: id, goal: record.contract.goal, dependsOn: item.dependsOn }, planVersion: version, deferStart,
+    });
     return this.show(ws, id);
   }
 
@@ -168,6 +185,8 @@ export class WorkPlanService {
     const following = index >= 0 ? plan.contract.steps[index + 1] : undefined;
     if (!following || this.ctx.store.getOrder(following.externalId)) return;
     const receipt = await this.show(ws, id);
-    if (receipt.nextStepId === following.externalId) await this.advance(ws, id, following.externalId, receipt.expectedBaseSha, plan.controlVersion ?? 0);
+    if (receipt.nextStepId === following.externalId) {
+      await this.advance(ws, id, following.externalId, receipt.expectedBaseSha, { expectedVersion: plan.controlVersion ?? 0 });
+    }
   }
 }

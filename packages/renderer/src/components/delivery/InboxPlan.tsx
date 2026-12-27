@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { LayoutDashboard, RefreshCw } from 'lucide-react';
-import { fullOrderSha, summarizePlan, type WorkspaceConfig } from '@24hours/shared';
+import { summarizePlan, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { BackToInbox } from '../common/BackToInbox';
 import { Plan } from './PlanPanel';
 import { useLiveDelivery } from './useDelivery';
+import { matchesPlan, usePlanCheckKey } from './usePlanAction';
+import { useWindowDraftKeys } from '../../store/windowDrafts';
 import { amber, outline, panel, small, soft } from './styles';
 
 /** Read by ID. A plan can be well beyond the overview and search result limits. */
@@ -24,10 +26,12 @@ export function InboxPlan({ workspace, planId, itemId, inactive, opening, missin
   const { t } = useI18n();
   const title = useRef<HTMLHeadingElement>(null);
   const workspaceId = workspace.id;
+  const pendingKey = usePlanCheckKey(workspaceId, planId);
+  const keys = useWindowDraftKeys();
+  const pending = !!pendingKey && keys.has(pendingKey);
   const read = useCallback(async (signal: AbortSignal) => {
     const value = await apiClient.getPlan(workspaceId, planId, signal);
-    if (value?.workspaceId !== workspaceId || value.externalId !== planId || !Array.isArray(value.steps) ||
-        !Array.isArray(value.blockers) || !fullOrderSha(value.expectedBaseSha)) throw new Error('PLAN_CHANGED');
+    if (!matchesPlan(value, workspaceId, planId)) throw new Error('PLAN_CHANGED');
     return value;
   }, [workspaceId, planId]);
   const { data, refresh, busy, error } = useLiveDelivery(workspaceId, read);
@@ -57,7 +61,12 @@ export function InboxPlan({ workspace, planId, itemId, inactive, opening, missin
         </button>
       </header>
       {(busy && !data || opening) && <p role="status" className={small}>{t('common.loading')}</p>}
-      {(error || missing) && <p role="alert" className={'text-sm ' + amber}>{t(error ? 'order.records.error' : 'order.home.taskFailed')}</p>}
+      {error && pending ? <div className={panel + ' space-y-2 p-4 text-sm'}>
+        <p role="alert" className={amber}>{t('order.home.planFailed')} <code>{planId}</code></p>
+        <button className={outline} type="button" data-testid="plan-recheck" onClick={refresh}>{t('plan.step.recheck')}</button>
+      </div> : (error || missing) && <p role="alert" className={'text-sm ' + amber}>
+        {t(error ? 'order.records.error' : 'order.home.taskFailed')}
+      </p>}
       {data && <div className={panel}>
         <Plan plan={summarizePlan(data)} receipt={data} workspaceId={workspaceId} openTask={openTask} refresh={refresh} />
       </div>}

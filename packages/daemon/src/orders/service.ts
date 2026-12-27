@@ -149,7 +149,10 @@ export class WorkOrderService {
     return { owner, reviewers, advisor };
   }
 
-  async import(ws: WorkspaceConfig, raw: unknown, plan?: OrderRecord['plan'], planVersion?: number) {
+  async import(ws: WorkspaceConfig, raw: unknown, options: {
+    plan?: OrderRecord['plan']; planVersion?: number; deferStart?: boolean;
+  } = {}) {
+    const { plan, planVersion } = options;
     let contract;
     try { contract = parseWorkOrder(raw); }
     catch (error) { return invalid(error instanceof Error ? error.message : 'Invalid work order.'); }
@@ -180,7 +183,9 @@ export class WorkOrderService {
     });
     if (created.created) {
       this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_created', created.task);
-      await this.mutate(ws, contract.externalId, 'start', { attemptId: created.record.current.id });
+      // A user who confirmed a queued order has not approved immediate execution,
+      // even if the lane became free during the final Git check.
+      if (!options.deferStart) await this.mutate(ws, contract.externalId, 'start', { attemptId: created.record.current.id });
     }
     return { created: created.created, receipt: await this.receipt(ws, contract.externalId) };
   }

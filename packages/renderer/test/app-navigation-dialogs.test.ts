@@ -2,11 +2,12 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeliveryOverview, DeliveryRecords, PlanReceipt, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryOverview, DeliveryRecords, PlanReceipt, PlanStepPreview, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
 import { useAppStore } from '../src/store/appStore';
+import { clearWindowDrafts, draftGeneration, draftKey, readWindowDraft, writeWindowDraft } from '../src/store/windowDrafts';
 
 vi.hoisted(() => {
   // xterm probes for canvas color parsing when App imports its terminal components.
@@ -68,6 +69,7 @@ describe('app navigation dialogs on mobile', () => {
 
   afterEach(() => {
     act(() => root.unmount());
+    clearWindowDrafts();
     host.remove();
     useAppStore.setState(useAppStore.getInitialState(), true);
     if (!hadScrollIntoView) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
@@ -195,7 +197,7 @@ describe('app navigation dialogs on mobile', () => {
     },
   });
 
-  it('finds a managed order by ID and goes directly to an older plan without advancing it', async () => {
+  it('inspects an older plan by ID and recovers a lost confirmation without resending', async () => {
     const ws = workspace('Beta');
     const sha = 'a'.repeat(40);
     const plan: PlanReceipt = {
@@ -215,6 +217,18 @@ describe('app navigation dialogs on mobile', () => {
     const overview = vi.spyOn(apiClient, 'getDelivery').mockResolvedValue(response(ws.id, 24));
     const manage = vi.spyOn(apiClient, 'managePlan');
     const get = vi.spyOn(apiClient, 'getPlan').mockResolvedValue(plan);
+    const preview: PlanStepPreview = {
+      workspaceId: ws.id, targetBranch: 'main', stage: 'preview', planId: plan.externalId, controlVersion: 0,
+      document: { schema: '24hours.order.v1', externalId: plan.nextStepId!, executor: '24hours',
+        goal: 'Document the change', baseSha: sha, allowedPaths: ['README.md'], developerPaneId: 'dev',
+        reviewerPaneIds: ['review'], acceptance: plan.steps[0]!.acceptance },
+      stamp: 'b'.repeat(64), participants: [
+        { id: 'dev', name: 'Lin', role: 'dev', adapterId: 'pi' },
+        { id: 'review', name: 'Mira', role: 'review', adapterId: 'pi' },
+      ], checks: [{ id: 'check', name: 'Examples', optional: false }], waiting: false,
+    };
+    const inspect = vi.spyOn(apiClient, 'getNextPlanStep')
+      .mockResolvedValueOnce({ ...preview, planId: 'wrong.plan' }).mockResolvedValue(preview);
     act(() => useAppStore.setState({ workspaces: [workspace('Alpha'), ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
       loadingWorkspaces: false, tasks: [], panes: [], handoffs: [] }));
     act(() => item('mobile-nav-toggle').click());
@@ -239,7 +253,13 @@ describe('app navigation dialogs on mobile', () => {
     expect(overview).not.toHaveBeenCalled();
     expect(item('inbox-plan').textContent).toContain('Document the change');
     await act(async () => item('plan-advance').click());
-    expect(item('plan-advance-confirm')).toBeTruthy();
+    expect((item('plan-advance-confirm') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => item('plan-preview-retry').click());
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect((item('plan-advance-confirm') as HTMLButtonElement).disabled).toBe(false);
+    for (const text of ['Lin', 'Mira', 'README.md', 'Verify the published example', sha]) {
+      expect(item('plan-step-confirmation').textContent).toContain(text);
+    }
     await act(async () => item('back-to-inbox').click());
     expect(item('workspace-inbox').querySelector('input')!.value).toBe('release.notes');
     expect(document.activeElement).toBe(item('workspace-inbox').querySelector('li button'));
@@ -247,6 +267,52 @@ describe('app navigation dialogs on mobile', () => {
     expect(item('plan-advance')).toBeTruthy();
     expect(host.querySelector('[data-testid="plan-advance-confirm"]')).toBeNull();
     expect(manage).not.toHaveBeenCalled();
+    const advanced: PlanReceipt = { ...plan, status: 'working', nextStepId: undefined, activeStepId: plan.nextStepId,
+      steps: [{ ...plan.steps[0]!, taskId: 'new-task', status: 'waiting', baseSha: sha }] };
+    manage.mockRejectedValueOnce(new Error('Lost confirmation'));
+    await act(async () => item('plan-advance').click());
+    get.mockResolvedValue(advanced);
+    await act(async () => item('plan-advance-confirm').click());
+    expect(manage).toHaveBeenCalledExactlyOnceWith(ws.id, plan.externalId, {
+      action: 'advance', baseSha: sha, stepId: plan.nextStepId, expectedControlVersion: 0, previewStamp: preview.stamp,
+    });
+    expect(item('plan-recovered')).toBeTruthy();
+    expect(host.querySelector('[data-testid="plan-advance-confirm"]')).toBeNull();
+  });
+
+  it('recovers an offline plan change from its exact input after reloading without replaying the request', async () => {
+    const ws = workspace('Beta');
+    const active = 'work.step';
+    const sha = 'b'.repeat(40);
+    const plan: PlanReceipt = {
+      schema: '24hours.plan-receipt.v1', externalId: 'work.plan', workspaceId: ws.id, status: 'working',
+      goal: 'Publish release notes', targetBranch: 'main', expectedBaseSha: sha, baseSha: sha, activeStepId: active,
+      autoAdvanceOnMerge: false, paused: false, blockers: [], steps: [{
+        externalId: active, developerPaneId: 'dev', reviewerPaneIds: ['review'], status: 'received', taskId: 'task',
+        baseSha: sha, dependsOn: [], goal: 'Draft the release', allowedPaths: ['README.md'],
+        acceptance: [{ id: 'docs', description: 'Check the document', checkId: 'check' }],
+      }],
+    };
+    vi.spyOn(apiClient, 'getDelivery').mockResolvedValue(response(ws.id, 24));
+    const read = vi.spyOn(apiClient, 'getPlan').mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(plan);
+    const write = vi.spyOn(apiClient, 'managePlan');
+    const scope = draftKey(useAppStore.getState(), 'plan-check', ws.id);
+    const key = scope + '/' + plan.externalId;
+    const observed = { stepId: active, baseSha: sha };
+    await act(async () => {
+      writeWindowDraft(key, observed, draftGeneration());
+      useAppStore.setState({ workspaces: [ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
+        loadingWorkspaces: false, tasks: [], panes: [], handoffs: [], activeView: 'delivery' });
+      await import('../src/components/delivery/DeliveryHome');
+    });
+    await act(async () => item('delivery-check-plan-work.plan').click());
+    expect(readWindowDraft(key)).toEqual(observed);
+    expect(item('plan-recheck')).toBeTruthy();
+    await act(async () => item('plan-recheck').click());
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(item('plan-recovered')).toBeTruthy();
+    expect(readWindowDraft(key)).toBeNull();
+    expect(write).not.toHaveBeenCalled();
   });
 
   it('opens delivery from mobile navigation and drops late responses from the previous workspace', async () => {
@@ -325,6 +391,7 @@ describe('app navigation dialogs on mobile', () => {
     };
     const get = vi.spyOn(apiClient, 'getDelivery').mockResolvedValue({ ...overview, orders: [order], plans: [plan] });
     vi.spyOn(apiClient, 'getPlan').mockRejectedValue(new Error('Offline'));
+    vi.spyOn(apiClient, 'getNextPlanStep').mockRejectedValue(new Error('Offline'));
     const manage = vi.spyOn(apiClient, 'managePlan');
     await act(async () => {
       useAppStore.setState({ workspaces: [ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
@@ -338,7 +405,7 @@ describe('app navigation dialogs on mobile', () => {
     expect(item('delivery-plan-plan').getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(item('delivery-plan-plan'));
     await act(async () => item('plan-advance').click());
-    expect(item('plan-advance-confirm')).toBeTruthy();
+    expect((item('plan-advance-confirm') as HTMLButtonElement).disabled).toBe(true);
     expect(manage).not.toHaveBeenCalled();
     get.mockResolvedValueOnce({ ...overview, orders: [{ ...order, blockers: [] }], plans: [{ ...plan, paused: true,
       status: 'blocked', nextStepId: undefined, blockers: ['PLAN_PAUSED'] }] });

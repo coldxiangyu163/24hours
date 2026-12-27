@@ -117,3 +117,12 @@ export interface IntakeResult {
   /** An existing local task is still using the delivery lane. */
   waiting: boolean;
 }
+
+/** A single unstarted step, resolved against its actual integrated input. */
+export type PlanStepPreview = IntakeResult & {
+  planId: string;
+  controlVersion: number;
+  stage: 'preview';
+  document: WorkOrder;
+  stamp: string;
+};

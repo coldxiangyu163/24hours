@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type WorkspacesAttentionResponse } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -672,6 +672,61 @@ describe('work plan intake and advancement', () => {
     expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
   });
 
+  it('previews the actual next assignment after a squash and rejects a change in availability or approval', async () => {
+    const f = await setupPlan();
+    const inspect = () => f.call<PlanStepPreview>(f.path + '/next');
+    await f.call(f.collection, f.plan);
+    expect((await inspect()).status).toBe(409);
+    const head = await f.merge(await f.approve());
+    const result = await inspect();
+    expect(result.status).toBe(200);
+    expect(result.data).toMatchObject({ planId: f.plan.externalId, controlVersion: 0, waiting: false,
+      stage: 'preview', document: { externalId: f.finish.externalId, baseSha: head, allowedPaths: ['text.txt'],
+        developerPaneId: f.first, reviewerPaneIds: [f.reviewer] } });
+    expect(result.data.participants?.map(p => p.name)).toEqual(expect.arrayContaining(['Dev A', 'Review A']));
+    expect(JSON.stringify(result.data)).not.toMatch(/git grep|hookToken|repoPath/);
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    const action = { stepId: f.finish.externalId, baseSha: head, expectedControlVersion: 0, previewStamp: result.data.stamp };
+    expect((await f.call(f.path + '/advance', { ...action, previewStamp: 'bad' })).status).toBe(400);
+    expect((await f.call(f.path + '/advance', { ...action, previewStamp: '0'.repeat(64) })).status).toBe(409);
+    const busy = f.store.createTask(f.ws.id, { title: 'Another task', status: 'active' })!;
+    expect((await f.call(f.path + '/advance', action)).status).toBe(409);
+    const queued = (await inspect()).data;
+    expect(queued.waiting).toBe(true);
+    expect(queued.stamp).not.toBe(action.previewStamp);
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    expect((await f.call(f.path + '/advance', { ...action, previewStamp: queued.stamp })).status).toBe(409);
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    expect((await f.call(f.path + '/advance', action)).status).toBe(200);
+    expect((await f.call(f.path + '/advance', action)).status).toBe(200);
+    expect((await inspect()).status).toBe(409);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: f.store.getOrder(f.finish.externalId)!.taskId })).toBe(1);
+  });
+
+  it.each([true, false])('resolves a previously deferred protected file against the merged tree (exists %s)', async present => {
+    const f = await setupPlan();
+    const file = present ? 'text.txt' : 'not-produced.cjs';
+    const plan = { ...f.plan, steps: [
+      { ...f.plan.steps[1]!, allowedPaths: present ? ['text.txt'] : ['text.txt', file] },
+      { ...f.finish, allowedPaths: ['next.txt'], acceptance: [{ ...f.order.acceptance[0]!,
+        metric: { key: 'errors', unit: 'cases', comparison: 'at_most', target: 0, testFiles: [file] } }] },
+    ] };
+    expect((await f.call(f.collection, plan)).status).toBe(201);
+    const head = await f.merge(await f.approve());
+    const measure = vi.spyOn(f.daemon.gitManager, 'measureOrderBaseline');
+    const read = await f.call<PlanStepPreview>(f.path + '/next');
+    if (present) {
+      expect(read.status).toBe(200);
+      expect(read.data.controls).toEqual([{ orderId: f.finish.externalId, criterionId: 'a', path: file,
+        blob: git(f.repo, 'rev-parse', head + ':' + file) }]);
+    } else {
+      expect(read.status).toBe(409);
+      expect(read.data.error).toMatchObject({ code: 'ORDER_TEST_MISSING', details: { path: file } });
+    }
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    expect(measure).not.toHaveBeenCalled();
+  });
+
   it('can start the exact next step once after local merge when the plan opts in', async () => {
     const f = await setupPlan(true);
     expect((await f.call(f.collection, f.plan)).status).toBe(201);
@@ -1107,6 +1162,25 @@ it('previews real input blobs, refuses uncommitted controls and defers a control
   expect(measure).not.toHaveBeenCalled();
   expect(f.store.listPlans(f.ws.id)).toHaveLength(0);
   expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+  expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+});
+
+it.each(['single', 'plan'])('does not dispatch a confirmed waiting %s when a previous task ends during creation', async kind => {
+  const f = await setupPlan();
+  const path = API_ROUTES.intake(f.ws.id);
+  const document = kind === 'plan' ? f.plan : f.order;
+  const busy = f.store.createTask(f.ws.id, { title: 'Earlier work', status: 'active' })!;
+  const preview = (await f.call<{ stamp: string; waiting: boolean }>(path, { document, stage: 'preview' })).data;
+  expect(preview.waiting).toBe(true);
+  const create = f.store.createOrder.bind(f.store);
+  vi.spyOn(f.store, 'createOrder').mockImplementationOnce(input => {
+    const order = create(input);
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    return order;
+  });
+  const result = await f.call(path, { document, stage: 'confirm', stamp: preview.stamp });
+  expect(result.status).toBe(201);
+  expect(await f.show()).toMatchObject({ status: 'waiting', actions: ['start'], blockers: [] });
   expect(f.store.countHandoffs(f.ws.id)).toBe(0);
 });
 

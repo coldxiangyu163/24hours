@@ -11,6 +11,7 @@ import { useAppStore } from '../../store/appStore';
 import { draftGeneration, draftKey, readWindowDraft, writeWindowDraft } from '../../store/windowDrafts';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
+import { StepDetails } from './StepDetails';
 import { useOrderForm } from './useOrderForm';
 import { OrderForm } from './OrderForm';
 import { usePlanForm } from './usePlanForm';
@@ -62,10 +63,6 @@ function Preview({ result }: { result: IntakeResult }) {
   const { t } = useI18n();
   const doc = result.document;
   const steps = doc.schema === PLAN_SCHEMA ? doc.steps : [{ ...doc, dependsOn: [] }];
-  const member = (id: string) => {
-    const pane = result.participants?.find(p => p.id === id);
-    return pane ? [pane.name, pane.adapterId, pane.model, id].filter(Boolean).join(' · ') : id;
-  };
   return <div className="space-y-4 text-xs leading-relaxed text-[var(--text-secondary)]" data-testid="intake-review">
     <div className="space-y-1.5">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
@@ -88,30 +85,7 @@ function Preview({ result }: { result: IntakeResult }) {
         <p className="font-medium text-[var(--text-primary)]">{index + 1}. {step.goal}</p>
         <p className={small}>{step.externalId} {step.dependsOn.length > 0 && ' · ' + t('order.predecessors') + ' ' + step.dependsOn.join(', ')}</p>
       </div>}
-      <dl className="grid grid-cols-[min(5.5rem,28%)_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2">
-        <dt className={small}>{t('order.owner')}</dt><dd>{member(step.developerPaneId)}</dd>
-        <dt className={small}>{t('order.review')}</dt><dd>{step.reviewerPaneIds.map(id => <p key={id}>{member(id)}</p>)}</dd>
-        {step.advisorPaneId && <><dt className={small}>{t('order.synthesis')}</dt><dd>{member(step.advisorPaneId)}</dd></>}
-        <dt className={small}>{t('order.files')}</dt><dd>{step.allowedPaths.map(path => <code className="block" key={path}>{path}</code>)}</dd>
-      </dl>
-      <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
-        <h4 className={small}>{t('order.criteria')}</h4>
-        {step.acceptance.map(c => <div key={c.id}>
-          <p>{c.description} <code className={small}>{c.checkId}</code></p>
-          {c.metric && <div className="mt-1.5 space-y-1 rounded-md bg-[var(--bg-surface)] p-2">
-            <p className="font-medium text-[var(--text-primary)]"><code>{c.metric.key}</code> {c.metric.comparison === 'at_most' ? '≤' : '≥'} {c.metric.target} {c.metric.unit}</p>
-            <p className={small}>{t('order.metric.controls')}</p>
-            {c.metric.testFiles.map(file => {
-              const item = result.controls?.find(entry => entry.orderId === step.externalId && entry.criterionId === c.id && entry.path === file);
-              return <div key={file} className="flex flex-wrap items-baseline justify-between gap-x-2">
-                <code>{file}</code>
-                {item?.blob ? <code className={small} title={item.blob}>{item.blob.slice(0, 8)}</code>
-                  : <span className={amber}>{t(item ? 'order.criterion.atStart' : 'order.criterion.notChecked')}</span>}
-              </div>;
-            })}
-          </div>}
-        </div>)}
-      </div>
+      <StepDetails result={result} step={step} />
     </section>)}
     <div>
       <h4 className={small}>{t('order.intake.checks')}</h4>

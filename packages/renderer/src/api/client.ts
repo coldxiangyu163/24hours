@@ -5,7 +5,7 @@ import {
   type DeliveryRecords,
   auditPageQuery, type DeliveryAudit, type DeliveryAuditPage,
   type IntakeResult,
-  type PlanReceipt,
+  type PlanReceipt, type PlanStepPreview,
   type ProjectNote,
   type ProjectNoteInput,
   type ResourceReport,
@@ -760,13 +760,25 @@ export class DaemonApiClient {
   }
 
   getPlan(workspaceId: string, id: string, signal?: AbortSignal): Promise<PlanReceipt> {
-    return this.request(API_ROUTES.plan(workspaceId, id), { cache: 'no-store', signal });
+    const timeout = AbortSignal.timeout(15_000);
+    return this.request(API_ROUTES.plan(workspaceId, id), {
+      cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  }
+
+  getNextPlanStep(workspaceId: string, id: string, signal?: AbortSignal): Promise<PlanStepPreview> {
+    const timeout = AbortSignal.timeout(15_000);
+    return this.request(API_ROUTES.plan(workspaceId, id) + '/next', {
+      cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
   }
 
   managePlan(workspaceId: string, id: string, request: { expectedControlVersion?: number } & (
-    { action: 'advance'; stepId: string; baseSha: string } | { action: 'pause' | 'resume' })): Promise<PlanReceipt> {
+    { action: 'advance'; stepId: string; baseSha: string; previewStamp: string } | { action: 'pause' | 'resume' })): Promise<PlanReceipt> {
     const { action, ...data } = request;
-    return this.request(API_ROUTES.plan(workspaceId, id) + '/' + action, { method: 'POST', body: JSON.stringify(data) });
+    return this.request(API_ROUTES.plan(workspaceId, id) + '/' + action, {
+      method: 'POST', body: JSON.stringify(data), signal: AbortSignal.timeout(45_000),
+    });
   }
 
   getResources(workspaceId: string, skills: string[] = [], channel?: string, signal?: AbortSignal): Promise<ResourceReport> {

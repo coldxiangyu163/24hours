@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Inspect the next plan step against its integrated input before confirming. Check the developer, reviewers, allowed files, conditions and protected tests. Recover a lost response by reading the original plan, even after a window reload.
 - Find actionable orders and plans in **Pending items** and `24h workspaces attention`. Look up older steps by ID, verify the current candidate and return to the same search without relaunching work.
 - Add multiple pass conditions and numerical before-and-after measurements in order and plan forms. Check protected test files in Git during preview and inspect the specific cause of a blocked merge.
 

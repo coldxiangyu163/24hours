@@ -90,6 +90,10 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
   if (parts[3] === 'plans') {
     const plan = new WorkPlanService(ctx);
     const id = parts[4];
+    if (method === 'GET' && parts.length === 6 && parts[5] === 'next' && validOrderId(id)) {
+      sendJson(res, 200, await plan.previewNext(workspace, id), noStoreHeaders);
+      return true;
+    }
     if (method === 'GET' && parts.length === 5 && validOrderId(id)) {
       sendJson(res, 200, await plan.show(workspace, id), noStoreHeaders);
       return true;
@@ -108,9 +112,11 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     if (version !== undefined && (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0)) {
       throw new DaemonHttpError(400, 'INVALID_PLAN_ACTION', 'Use the nonnegative controlVersion from the current plan.');
     }
-    if (parts[5] === 'advance' && onlyKeys(raw, ['stepId', 'baseSha', 'expectedControlVersion']) &&
+    const stamp = raw.previewStamp;
+    if (parts[5] === 'advance' && onlyKeys(raw, ['stepId', 'baseSha', 'expectedControlVersion', 'previewStamp']) &&
+        (stamp === undefined || typeof stamp === 'string' && /^[a-f0-9]{64}$/.test(stamp) && version !== undefined) &&
         validOrderId(raw.stepId) && fullOrderSha(raw.baseSha)) {
-      sendJson(res, 200, await plan.advance(workspace, id, raw.stepId, raw.baseSha, version), noStoreHeaders);
+      sendJson(res, 200, await plan.advance(workspace, id, raw.stepId, raw.baseSha, { expectedVersion: version, stamp }), noStoreHeaders);
       return true;
     }
     if ((parts[5] === 'pause' || parts[5] === 'resume') && onlyKeys(raw, ['expectedControlVersion'])) {

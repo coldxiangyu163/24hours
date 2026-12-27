@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronRight, Pause, Play, Plus } from 'lucide-react';
 import type { DeliveryPlan, PlanReceipt } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { planBlocker } from '../../utils/delivery';
-import { amber, heading, outline, panel, primary, small, soft } from './styles';
+import { PlanStepConfirmation } from './PlanStepConfirmation';
+import { matchesPlan, usePlanAction } from './usePlanAction';
+import { amber, green, heading, outline, panel, small, soft } from './styles';
 
 interface Props {
   workspaceId: string;
@@ -42,11 +44,21 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
   const detail = receipt ?? fetched;
   const [error, setError] = useState(false);
   const [confirm, setConfirm] = useState<string>();
-  const [busy, setBusy] = useState(false);
   const id = plan.externalId;
+  const { busy, result, run, clear } = usePlanAction(workspaceId, id, refresh, setDetail, receipt);
   const step = plan.nextStepId;
   const key = [step, plan.expectedBaseSha, plan.controlVersion].join('/');
   const toggle = useRef<HTMLButtonElement>(null);
+  const start = useRef<HTMLButtonElement>(null);
+  const openApproval = useRef(false);
+  useLayoutEffect(() => {
+    if (openApproval.current && confirm !== key) {
+      const target = start.current ?? toggle.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: 'nearest' });
+    }
+    openApproval.current = confirm === key;
+  }, [key, confirm]);
   const previous = useRef(reveal);
   useEffect(() => {
     if (previous.current === reveal) return;
@@ -60,35 +72,24 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
   useEffect(() => { setConfirm(undefined); }, [key]);
   useEffect(() => {
     if (!expanded || receipt) return;
-    let active = true;
-    setDetail(undefined);
-    void apiClient.getPlan(workspaceId, id).then(res => {
-      if (!active) return;
-      if (res.externalId !== id || res.workspaceId !== workspaceId || !Array.isArray(res.steps)) setError(true);
-      else setDetail(res);
-    }).catch(() => { if (active) setError(true); });
-    return () => { active = false; };
-  }, [expanded, receipt, workspaceId, id, key, plan.status, plan.completed, plan.activeStepId]);
-  const manage = async (action: 'pause' | 'resume' | 'advance') => {
-    if (busy || action === 'advance' && (!step || confirm !== key)) return;
-    setBusy(true);
+    const controller = new AbortController();
     setError(false);
-    setConfirm(undefined);
-    try {
-      const expectedControlVersion = plan.controlVersion;
-      const next = await apiClient.managePlan(workspaceId, id, action === 'advance'
-        ? { action, stepId: step!, baseSha: plan.expectedBaseSha, expectedControlVersion } : { action, expectedControlVersion });
-      if (next.externalId !== id || next.workspaceId !== workspaceId) throw new Error('PLAN_CHANGED');
-      setDetail(next);
-    } catch { setError(true); }
-    finally { setBusy(false); refresh(); }
-  };
+    setDetail(undefined);
+    void apiClient.getPlan(workspaceId, id, controller.signal).then(res => {
+      if (controller.signal.aborted) return;
+      if (!matchesPlan(res, workspaceId, id)) setError(true);
+      else setDetail(res);
+    }).catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, [expanded, receipt, workspaceId, id, key, plan.status, plan.completed, plan.activeStepId]);
+  const cancel = () => setConfirm(undefined);
   const blocker = planBlocker(plan.blockers);
   return <div className="space-y-2 px-4 py-3 text-xs text-[var(--text-secondary)]">
     <button type="button" ref={toggle} className="focus-ring block w-full rounded-sm text-left" aria-expanded={expanded}
       onClick={() => { setExpanded(!expanded); setError(false); setConfirm(undefined); }} data-testid={(records ? 'record-plan-' : 'delivery-plan-') + id}>
       <span className="flex items-start gap-1.5 text-[0.8125rem] font-medium leading-snug text-[var(--text-primary)]">
-        <ChevronRight className={'mt-0.5 size-3.5 shrink-0 ' + (expanded ? 'rotate-90' : '')} aria-hidden />{plan.goal}
+        <ChevronRight className={'mt-0.5 size-3.5 shrink-0 ' + (expanded ? 'rotate-90' : '')} aria-hidden />
+        <span className={expanded ? 'whitespace-pre-wrap' : 'line-clamp-2'}>{plan.goal}</span>
       </span>
       <span className={'mt-2 flex flex-wrap items-center justify-between gap-1 ' + small}>
         {records && <code>{id}</code>}
@@ -101,24 +102,38 @@ export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, re
           i === plan.completed && plan.activeStepId ? 'bg-[var(--accent-fg)]' : 'bg-[var(--border-default)]')} />)}</span>
     </button>
     {plan.status === 'blocked' && !plan.paused && <p className={amber}>{t(blocker)}</p>}
-    {error && <p role="alert" className={amber}>{t('order.home.planFailed')}</p>}
-    {step && confirm === key ? <div className="space-y-1.5">
-      <p>{t('order.home.confirmNext', { step, sha: plan.expectedBaseSha.slice(0, 8) })}</p>
-      <div className="flex flex-wrap gap-1.5">
-        <button type="button" className={primary} disabled={busy} onClick={() => void manage('advance')} data-testid="plan-advance-confirm">{t('order.send')}</button>
-        <button type="button" className={outline} onClick={() => setConfirm(undefined)}>{t('common.cancel')}</button>
+    {error && <p role="alert" className={amber}>{t('order.records.error')}</p>}
+    {result?.state === 'recovered' && <p data-testid="plan-recovered" role="status" className={green}>
+      {t('stepId' in result.expected ? 'plan.step.recovered' : 'plan.step.stateRecovered')}
+    </p>}
+    {result?.state === 'absent' && <p role="alert" className={amber}>{t('plan.step.absent')}</p>}
+    {result?.state === 'changed' && <p role="alert" className={amber}>{t('plan.step.changed')}</p>}
+    {busy ? <p role="status" className={small}>{t('plan.step.checking')}</p>
+      : result?.state === 'uncertain' ? <div className="space-y-1.5">
+        <p role="alert" className={amber}>{t('order.home.planFailed')}</p>
+        <button type="button" className={outline} data-testid="plan-recheck" onClick={() => void run()}>
+          {t('plan.step.recheck')}
+        </button>
       </div>
-    </div> : <div className="flex flex-wrap gap-1">
-      {step && <button type="button" className={soft} disabled={busy} onClick={() => setConfirm(key)} data-testid="plan-advance">
-        <Play className="size-3" aria-hidden />{t('order.home.next')}
-      </button>}
-      {(expanded || plan.paused) && plan.status !== 'completed' &&
-        <button type="button" className={outline} disabled={busy} onClick={() => void manage(plan.paused ? 'resume' : 'pause')} data-testid="plan-pause">
-          {plan.paused ? <Play className="size-3" aria-hidden /> : <Pause className="size-3" aria-hidden />}
-          {t(plan.paused ? 'order.home.resume' : 'order.home.pause')}
+      : step && confirm === key ? <PlanStepConfirmation workspaceId={workspaceId} plan={plan} onCancel={cancel}
+        onConfirm={preview => {
+          cancel();
+          void run({ action: 'advance', stepId: step, baseSha: plan.expectedBaseSha,
+            expectedControlVersion: preview.controlVersion, previewStamp: preview.stamp });
+        }} />
+      : <div className="flex flex-wrap gap-1">
+        {step && <button type="button" ref={start} className={soft} onClick={() => { clear(); setConfirm(key); }} data-testid="plan-advance">
+          <Play className="size-3" aria-hidden />{t('order.home.next')}
         </button>}
-    </div>}
-    {expanded && <>
+        {(expanded || plan.paused) && plan.status !== 'completed' &&
+          <button type="button" className={outline} onClick={() => void run({
+            action: plan.paused ? 'resume' : 'pause', expectedControlVersion: plan.controlVersion,
+          })} data-testid="plan-pause">
+            {plan.paused ? <Play className="size-3" aria-hidden /> : <Pause className="size-3" aria-hidden />}
+            {t(plan.paused ? 'order.home.resume' : 'order.home.pause')}
+          </button>}
+      </div>}
+    {expanded && confirm !== key && <>
       {plan.status !== 'completed' && <p className={small}>{t(plan.paused ? 'order.home.resumeHint' : 'order.home.pauseHint')}</p>}
       {!records && <code className={small}>{id}</code>}
       {!detail && !error && <p role="status">{t('common.loading')}</p>}

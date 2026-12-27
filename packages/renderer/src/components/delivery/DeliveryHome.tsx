@@ -3,7 +3,7 @@ import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
   ClipboardPlus, House, Inbox, Kanban, Loader2, Upload, RefreshCw, Search, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
-import { needsOrderDecision, needsPlanDecision, orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
+import { needsOrderDecision, needsPlanDecision, orderId, validOrderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, useWindowDraftKeys } from '../../store/windowDrafts';
@@ -47,7 +47,11 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const orderDraftKey = useAppStore(s => draftKey(s, 'order-form', workspace.id));
   const planDraftKey = useAppStore(s => draftKey(s, 'plan-form', workspace.id));
   const intakeScope = useAppStore(s => draftKey(s, 'intake-pending', workspace.id));
+  const checkScope = useAppStore(s => draftKey(s, 'plan-check', workspace.id));
   const draftKeys = useWindowDraftKeys();
+  const planChecks = useMemo(() => checkScope ? [...draftKeys]
+    .filter(k => k.startsWith(checkScope + '/')).map(k => k.slice(checkScope.length + 1)).filter(validOrderId) : [],
+  [draftKeys, checkScope]);
   const pendingIntakes = (['form', 'plan', 'json'] as const).filter(mode =>
     intakeScope && draftKeys.has(intakeScope + '/' + mode));
   const startLabel = t(orderDraftKey && draftKeys.has(orderDraftKey) ? 'order.compose.draft' : 'order.compose.new');
@@ -60,7 +64,9 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const [browse, setBrowse] = useState<'orders' | 'plans'>();
   const origin = useRef<HTMLElement | null>(null);
   const inbox = useContext(InboxReturnContext);
-  const planId = inbox?.position.workspaceId === workspace.id ? inbox.position.planId : undefined;
+  const [checkPlan, setCheckPlan] = useState<string>();
+  const inboxPlanId = inbox?.position.workspaceId === workspace.id ? inbox.position.planId : undefined;
+  const planId = inboxPlanId ?? checkPlan;
   const { data, refresh, busy, error } = useDelivery(workspace.id, hours, !browse && !planId);
   useEffect(() => {
     if (!browse && !planId && origin.current) {
@@ -122,6 +128,15 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const revisit = data?.memory?.notes.filter(note => note.state !== 'current').length ?? 0;
   const signals = data?.patrolSignals ?? [];
   const decisions = [
+    ...planChecks.map(id => <button type="button" key={'recheck-' + id} className={row}
+      data-testid={'delivery-check-plan-' + id} onClick={e => { origin.current = e.currentTarget; setCheckPlan(id); }}>
+      <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+      <span className="min-w-0 flex-1 space-y-1">
+        <span className="block text-[0.8125rem] font-medium">{t('plan.step.pending')}</span>
+        <code className={small}>{id}</code>
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+    </button>),
     ...pendingIntakes.map(mode => <button type="button" key={'pending-' + mode} className={row}
       data-testid={'delivery-reconcile-' + mode} onClick={() => setIntake(mode)} aria-haspopup="dialog">
       <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
@@ -132,7 +147,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
       <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
     </button>),
     ...issues.map(showOrder),
-    ...planIssues.map(plan => <button type="button" key={'plan-' + plan.externalId} className={row}
+    ...planIssues.filter(plan => !planChecks.includes(plan.externalId)).map(plan => <button type="button" key={'plan-' + plan.externalId} className={row}
       data-testid={'delivery-decision-plan-' + plan.externalId} onClick={() => setRevealPlan({ id: plan.externalId })}>
       <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
       <span className="min-w-0 flex-1 space-y-1">
@@ -376,9 +391,9 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
         </>}
       </div>
     </section>
-    {planId && inbox ? <InboxPlan key={planId} workspace={workspace} planId={planId} itemId={inbox.position.itemId}
+    {planId ? <InboxPlan key={planId} workspace={workspace} planId={planId} itemId={'plan/' + planId}
       cancelOpening={cancelOpening} inactive={!!selection} opening={!!opening} missing={missing} openTask={openTask}
-      onBack={() => { cancelOpening(); setBrowse(undefined); inbox.dismiss(); }} />
+      onBack={() => { cancelOpening(); setBrowse(undefined); setCheckPlan(undefined); inbox?.dismiss(); }} />
     : browse && <DeliveryRecordsView workspace={workspace} initial={browse} inactive={!!selection}
       opening={!!opening} missing={missing} openTask={openTask} cancelOpening={cancelOpening}
       onBack={() => { cancelOpening(); setBrowse(undefined); }} />}

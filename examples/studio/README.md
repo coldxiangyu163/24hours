@@ -130,6 +130,10 @@ The server reserves all business IDs together and sorts steps in dependency orde
 
 Set `autoAdvanceOnMerge` to true only to authorize the immediate next step after each matching local merge. This never authorizes merging, changing providers or rerunning a lost operation. Use `24h plans pause <plan-id>` to block new steps. Resuming with `24h plans resume <plan-id>` or restarting the daemon never replays missed events. A changed target, team or check policy requires inspection.
 
+In Delivery, use **Start next step** to review the previous merge, developer, reviewers, files and pass conditions. Expand the input revision to inspect the full commit. Any tests produced by earlier steps can now be checked against that commit. Missing tests or a change in the previewed rules, team or availability can require another review. **Create waiting task** does not dispatch automatically.
+
+If the response to advance, pause or resume is lost, the UI checks the original plan without replaying the change. After a reload, look for the unresolved change under **Delivery**. The window retains only the step ID and input commit, or the expected pause state and version. With browser storage disabled, note the plan ID before reloading. Use `24h plans show <plan-id> --json` to read its current state.
+
 A pause can still hold a new step while its worktree or initial measurement is being prepared. Instructions already placed in a terminal queue stay there. Review that queue separately if you want to withdraw one. After resuming, read the held order again and explicitly start it with its new `attemptId`. A recorded baseline is reused after verifying the prepared checkout. Pending edits or a different commit prevent dispatch.
 
 `pause`, `resume` and `advance` accept the optional `--plan-version` flag. Supply the `controlVersion` from the last read to prevent a delayed request from changing a newer decision. This version advances on each actual pause or resume, even if the target SHA and the next step stay the same. A rejected request requires another read. Do not automatically resend it.
