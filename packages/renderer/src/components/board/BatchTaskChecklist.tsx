@@ -19,7 +19,10 @@ export interface BatchTaskRow {
   handoffError?: true | string;
 }
 
-const CHECKLIST_PREFIX_PATTERN = /^(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\[\s?[xX]?\]\s+|\d+[.)]\s+)/;
+// Keep ASCII dots space-delimited and preserve decimal full-width numbers such as ２．５.
+// Only inspect the marker. Normalizing the whole title would also change literal user text.
+const LIST_MARKER = /^(?:[-+*•]\s+|[0-9０-９]+[.)]\s+|[0-9０-９]+．(?![0-9０-９])\s*|[0-9０-９一二三四五六七八九十百]+[、）]\s*|（[0-9０-９一二三四五六七八九十百]+）\s*)/u;
+const CHECKBOX = /^\[\s?[xX]?\]\s+/;
 
 /**
  * Splits pasted multi-line text into individual task titles, stripping blank lines
@@ -31,7 +34,7 @@ export function parseBatchTaskLines(rawText: string): string[] {
     .map((line) => {
       const trimmed = line.trim();
       if (!trimmed) return '';
-      const cleaned = trimmed.replace(CHECKLIST_PREFIX_PATTERN, '').trim();
+      const cleaned = trimmed.replace(LIST_MARKER, '').replace(CHECKBOX, '').trim();
       return cleaned || trimmed;
     })
     .filter((line) => line.length > 0);

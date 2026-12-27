@@ -923,6 +923,18 @@ describe('BoardView toolbar and filtering', () => {
     }), team.id);
   });
 
+  it('shows and saves clean Chinese checklist titles without stripping release versions', async () => {
+    await openModal();
+    await fill(description(), '1、修复登录\n２．补充校验\n1.2.3 发布');
+    await click(byId('new-task-batch-preview-toggle'));
+    const titles = ['修复登录', '补充校验', '1.2.3 发布'];
+    expect(titles.map((_, i) => byId<HTMLTextAreaElement>('batch-task-row-input-' + i).value)).toEqual(titles);
+    await fill(byId('batch-task-dispatch-select'), 'none');
+    await click(byId('batch-task-submit'));
+    expect(vi.mocked(apiClient.createTask).mock.calls.map(([, row]) => row.title)).toEqual(titles);
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
   it('restores only unfinished batch rows with their own request IDs and the original recipient', async () => {
     const team = makeWorkspace('batch-draft', ['dev', 'dev']);
     const second = team.panes[1];
