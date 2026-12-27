@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Compare a changed target for an untouched waiting order in Delivery or with `24h orders compare`. An explicit operator confirmation preserves the original document and task, rotates the start token and leaves dispatch as a separate decision.
+
 - Open **Delivery** for accepted candidates, local merge receipts, pending decisions, team availability, project memory and a 24-hour or seven-day audit. Choose it as the start view for one workspace.
 - Create a scoped development order or import a studio document. Pin the input commit, check IDs, independent reviewers and permitted files. Inspect measured regressions, risks and human decisions across attempts.
 - Filter the delivery audit to flagged events, open their original orders and page beyond 80 entries. The read-only CLI supports `24h delivery --issues --cursor <nextCursor> --json`.

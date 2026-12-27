@@ -55,6 +55,8 @@ export function buildHelpText(baseUrl: string): string {
     '      Validate bounded steps before intake. Pause blocks new steps. Resume never replays a missed merge.',
     '  24h orders import --file <order.json>',
     '  24h orders show <business-id> [--json]',
+    '  24h orders compare <business-id> [--json]',
+    '      Inspect a changed input for an unstarted order. Only a person in Delivery can confirm a new input.',
     '  24h orders start <business-id> --attempt <id>',
     '  24h orders ack <business-id> --attempt <id>',
     '  24h orders submit <business-id> --attempt <id> --sha <full-sha> --message <summary> [--risk <gap>]...',

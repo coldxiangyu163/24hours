@@ -26,6 +26,7 @@ import {
   fullOrderSha,
   validOrderPath,
   orderId,
+  type OrderBasePreview,
   type OrderFile,
   type OrderMeasurement,
   type WorkOrder,
@@ -1049,6 +1050,30 @@ export class GitManager {
     if (history.exitCode !== 0 || delta.exitCode !== 0 || delta.stdout && !delta.stdout.endsWith('\0')) return;
     const changed = delta.stdout.split('\0').filter(Boolean);
     return changed.every(p => paths.includes(p)) ? changed : undefined;
+  }
+
+  /** Compare immutable commits without checking out a file or running a repository command. */
+  async compareOrderInput(dir: string, contract: WorkOrder, toSha: string):
+    Promise<Pick<OrderBasePreview, 'result' | 'changedFiles' | 'paths'>> {
+    const from = contract.baseSha;
+    const unavailable = () => new DaemonHttpError(409, 'ORDER_INPUT_UNKNOWN', 'Cannot verify both input versions.');
+    if (!fullOrderSha(from) || !fullOrderSha(toSha) || from === toSha) throw unavailable();
+    const ancestor = await this.gitRead(dir, ['merge-base', '--is-ancestor', from, toSha]);
+    if (ancestor.exitCode === 1) return { result: 'diverged', changedFiles: 0, paths: [] };
+    if (ancestor.exitCode !== 0) throw unavailable();
+    const diff = await this.gitRead(dir, ['diff', '--name-only', '-z', '--no-renames', '--no-relative', '--no-ext-diff',
+      '--no-textconv', '--ignore-submodules=none', from, toSha, '--']);
+    if (diff.exitCode !== 0 || diff.stdout.includes('\ufffd') || (diff.stdout && !diff.stdout.endsWith('\0'))) throw unavailable();
+    const paths = diff.stdout.split('\0').filter(Boolean);
+    if (paths.some(name => !validOrderPath(name))) throw unavailable();
+    const changedFiles = paths.length;
+    const touches = (name: string) => paths.some(p => p === name || name.startsWith(p + '/') || p.startsWith(name + '/'));
+    const protectedFiles = new Set(contract.acceptance.flatMap(item => item.metric?.testFiles ?? []));
+    const tests = [...protectedFiles].filter(touches);
+    if (tests.length) return { result: 'tests_changed', changedFiles, paths: tests };
+    const scope = contract.allowedPaths.filter(touches);
+    if (scope.length) return { result: 'scope_changed', changedFiles, paths: scope };
+    return { result: 'compatible', changedFiles, paths: paths.slice(0, 12) };
   }
 
   /** Run opt-in controls on the real, pristine task checkout before any developer receives it. */

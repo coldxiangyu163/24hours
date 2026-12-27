@@ -69,6 +69,15 @@ node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" < receipt.json
 - 退修用 `orders retry`，必要时明确改派。候选分支已变化时，先看差异，再用 `--sha` 传入核对过的当前提交。只换提交号但文件内容不变会暂停验收。
 - 出现 `humanActions` 后自动协调应停止。负责人可以按当前提交归档并保留工作树，或说明理由后单独授权一次追加尝试。角色终端不能自行授权。追加尝试不会免除任何检查。
 
+## 排队时目标分支有了新提交
+
+假设两个单项委托从同一提交开始。第一项实际合并后，第二项仍未派发。原始版本不再匹配，系统会停在「待决事项」。不要改写原单或换个编号再派一遍。
+
+1. 读取原回执。出现 `pendingBaseSha` 时，点「核对新起点」或运行 `24h orders compare "$ORDER_ID" -w "$WORKSPACE_ID" --json`。比较只读，列出原提交、当前目标和变动文件。
+2. 只有目标提交沿原历史向前推进，并且两个版本中的授权文件和冻结测试相同时，才能由人在界面填写理由并确认。已有工作树、投递记录、已开始的委托、依赖计划和成员或验证策略已经变化的委托不走此流程。
+3. 确认只更新执行起点。原始委托、任务编号和可用开发轮次均保留。每次确认写入 `baseChanges` 和审计事件 `base_confirmed`。确认后重新读取回执，旧 `attemptId` 已失效。要开工须单独确认派发。
+4. 离线核对时，仍然使用原始委托文件。将已独立核对的完整新提交号写入 `CONFIRMED_SHA`，使用 `node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" --confirmed-base "$CONFIRMED_SHA" < receipt.json`。不要从待核对的回执自动提取这个参数。
+
 ## 从单项到多步
 
 [计划示例](plan.json) 每步都有独立的业务编号、负责人、文件范围、评审和验收条件。`dependsOn` 填前置步骤编号，起始步骤填空数组。共享文件的步骤要写清依赖，避免覆盖彼此的工作。

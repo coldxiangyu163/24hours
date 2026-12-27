@@ -1001,6 +1001,62 @@ describe('BoardView toolbar and filtering', () => {
     expect(apiClient.createTask).toHaveBeenCalledTimes(3);
   });
 
+  it('keeps the read-only input comparison available during refresh and requires consent for the exact two commits', async () => {
+    const team = makeWorkspace('input', ['dev', 'review']);
+    const task = makeTask(team.id, { title: 'Waiting', status: 'inbox', metadata: { deliveryOrderId: 'studio.waiting' } });
+    const fromSha = 'a'.repeat(40), toSha = 'b'.repeat(40), later = 'c'.repeat(40);
+    const receipt: OrderReceipt = {
+      schema: '24hours.receipt.v1', attempt: 1, maxAttempts: 2, attemptId: 'old', revision: 1, observedAt: timestamp,
+      externalId: 'studio.waiting', executor: '24hours', goal: task.title, workspaceId: team.id, taskId: task.id, taskNumber: 7,
+      targetBranch: 'main', baseSha: fromSha, pendingBaseSha: toSha, allowedPaths: ['file.ts'],
+      owner: { paneId: team.panes[0]!.id, name: 'Dev', adapterId: 'pi' }, delivery: { status: 'not_sent' },
+      acceptance: [], reviewers: [], measurements: [], requirements: [], artifacts: [], risks: [],
+      blockers: ['ORDER_BASE_CHANGED'], next: 'resolve_blocker', accepted: false, merged: false, history: [], actions: [], status: 'blocked',
+    };
+    const preview = { externalId: receipt.externalId, workspaceId: team.id, taskId: task.id, attemptId: 'old',
+      targetBranch: 'main', fromSha, toSha, paths: ['notes.md'], changedFiles: 1, result: 'compatible' as const };
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const read = vi.spyOn(apiClient, 'getOrder').mockResolvedValue(receipt);
+    const compare = vi.spyOn(apiClient, 'getOrderInput').mockResolvedValue(preview);
+    const send = vi.spyOn(apiClient, 'manageOrder');
+    await act(() => { activate(team); useAppStore.setState({ tasks: [task], selectedTaskId: task.id, handoffs: [] }); });
+    const guidance = byId('order-next');
+    let release!: (r: OrderReceipt) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await click(byId('order-refresh'));
+    expect(byId('order-next')).toBe(guidance);
+    await click(byId('input-review'));
+    expect(byId('input-panel').textContent).toContain('notes.md');
+    expect(byId<HTMLButtonElement>('input-confirm').disabled).toBe(true);
+    await act(async () => release(receipt));
+    await fill(byId('input-reason'), 'Only notes changed');
+    await click(byId('input-ack'));
+    expect(byId<HTMLButtonElement>('input-confirm').disabled).toBe(false);
+    read.mockResolvedValue({ ...receipt, pendingBaseSha: later });
+    await click(byId('order-refresh'));
+    expect(container.querySelector('[data-testid="input-confirm"]')).toBeNull();
+    compare.mockResolvedValue({ ...preview, toSha: later });
+    await click(byId('input-recheck'));
+    expect(byId<HTMLTextAreaElement>('input-reason').value).toBe('Only notes changed');
+    expect(byId<HTMLInputElement>('input-ack').checked).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    await click(byId('input-ack'));
+    send.mockImplementationOnce(async (_, __, change) => {
+      if (change.action !== 'confirm-base') throw new Error('Unexpected action');
+      read.mockResolvedValue({ ...receipt, pendingBaseSha: undefined, attemptId: 'next', baseSha: later,
+        baseChanges: [{ ...change, nextAttemptId: 'next', at: timestamp, changedFiles: 1 }],
+        blockers: [], actions: ['start'], status: 'waiting', next: 'start_when_available' });
+      throw new Error('Lost reply');
+    });
+    await click(byId('input-confirm'));
+    expect(send).toHaveBeenCalledExactlyOnceWith(team.id, receipt.externalId, expect.objectContaining({
+      action: 'confirm-base', attemptId: 'old', fromSha, toSha: later, confirmHumanApproval: true,
+    }));
+    expect(byId('order-recovered')).toBeTruthy();
+    expect(byId('order-start')).toBeTruthy();
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
   it('keeps external cards bound to a receipt and recovers a confirmed repair after losing the response', async () => {
     const team = makeWorkspace('order', ['dev', 'dev', 'review']);
     const [first, next, review] = team.panes;

@@ -853,9 +853,15 @@ export function updateHandoff(
 ): HandoffEvent | undefined {
   // A write can fail on a later chunk or Enter, after bytes already reached the agent.
   // Never turn that into a known pre-delivery failure that authorizes a second assignment.
-  if ((patch.deliveryStatus === 'failed' || patch.deliveryStatus === 'cancelled') &&
-      ctx.stmt('SELECT order_write_started FROM handoffs WHERE id = ?').get(id)?.order_write_started) {
-    patch = { ...patch, deliveryStatus: 'unconfirmed' };
+  if (patch.deliveryStatus === 'failed' || patch.deliveryStatus === 'cancelled') {
+    const prior = ctx.stmt('SELECT order_write_started, delivery_status, write_pending, delivered_at FROM handoffs WHERE id = ?').get(id);
+    if (prior?.order_write_started) {
+      // A later queue cleanup cannot cancel a completed order write. A pending
+      // chunk or Enter still makes the outcome uncertain and must block replay.
+      if (patch.deliveryStatus === 'cancelled' && prior.delivery_status === 'delivered' &&
+          prior.delivered_at && !prior.write_pending) return;
+      patch = { ...patch, deliveryStatus: 'unconfirmed' };
+    }
   }
   const error = patch.deliveryError !== undefined ? patch.deliveryError : patch.error;
   const keepError = error === undefined && patch.deliveryStatus !== 'delivered';

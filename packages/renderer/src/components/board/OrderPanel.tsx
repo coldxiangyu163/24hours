@@ -5,6 +5,7 @@ import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
+import { OrderInputReview, OrderBaseHistory } from './OrderInputReview';
 import { OrderDecisionForm } from './OrderDecisionForm';
 import { useOrderReceipt } from './useOrderReceipt';
 
@@ -234,6 +235,7 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
             </p>)}
           </div>}
           <p className={caption}>{t('order.metric.version')} <code>{receipt.baseSha}</code></p>
+          <OrderBaseHistory receipt={receipt} />
           {receipt.measurements?.map(m => <div key={m.criterionId}>
             <p className={caption}>{t('order.metric.controls')} · {m.metric.key}</p>
             {m.tests.map(f => <div key={f.path} className={row}><code>{f.path}</code><code className={'ml-auto ' + quiet} title={f.blob}>{f.blob.slice(0, 8)}</code></div>)}
@@ -277,6 +279,9 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onP
   const { receipt, loading, error } = state;
   const waiting = state.saving || loading;
   const positive = receipt?.accepted && !waiting;
+  // Keep the last non-passing result in place during background reads. Removing
+  // the guidance moves the next control away from a click already in progress.
+  const replaceStatus = waiting && (state.saving || receipt?.accepted);
   const issue = receipt && (receipt.waitingFor || ['blocked', 'unknown', 'rework'].includes(receipt.status));
   const when = receipt?.observedAt && new Date(receipt.observedAt);
   const time = when && Number.isFinite(when.getTime()) ? when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '';
@@ -306,14 +311,14 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onP
         </div>}
       </header>
       {error && <p role="alert" className={amber}>{t(state.uncertain ? 'order.lost' : 'order.error')}</p>}
-      {!error && !waiting && state.uncertain && <p role="alert" className={amber}>{t('order.uncertain')}</p>}
-      {!error && !waiting && state.recovered && <p role="status" className={green} data-testid="order-recovered">{t('order.recovered')}</p>}
+      {!error && state.uncertain && <p role="alert" className={amber}>{t('order.uncertain')}</p>}
+      {!error && state.recovered && <p role="status" className={green} data-testid="order-recovered">{t('order.recovered')}</p>}
       {!receipt && loading && <p role="status">{t('order.fetch')}</p>}
       {receipt && <div className="space-y-4" data-testid="order-receipt" aria-busy={waiting}>
         <div className="space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3 @[24rem]:p-3.5">
           <div className={row}>
             <span role="status" data-testid="order-status" className={'text-[0.8125rem] font-semibold ' +
-              (positive ? green : issue ? amber : 'text-[var(--text-primary)]')}>{waiting ? t('order.fetch') :
+              (positive ? green : issue ? amber : 'text-[var(--text-primary)]')}>{replaceStatus ? t('order.fetch') :
                 receipt.waitingFor ? t(receipt.waitingFor.reason === 'stopped' ? 'order.wait.title' : 'order.wait.inspect') : t(`order.status.${receipt.status}`)}</span>
             <div className={row + ' ml-auto text-[0.6875rem]'}>
               {receipt.candidateSha && <>
@@ -330,7 +335,11 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onP
           {receipt.currentHeadSha && receipt.candidateSha && receipt.currentHeadSha !== receipt.candidateSha &&
             <p className={amber}>{t('order.actual')} <code title={receipt.currentHeadSha}>{receipt.currentHeadSha.slice(0, 8)}</code></p>}
           {!!receipt.scopeViolations?.length && <p className={amber}>{t('order.scope')} · {receipt.scopeViolations.join(', ')}</p>}
-          {!waiting && <p data-testid="order-next">{orderNext(t, receipt)}</p>}
+          <p data-testid="order-next" className={replaceStatus ? 'invisible' : undefined}>
+            {receipt.baseChanges?.length && receipt.actions.includes('start')
+              ? t('order.input.ready', { sha: receipt.baseSha.slice(0, 8) }) : orderNext(t, receipt)}
+          </p>
+          <OrderInputReview key={'input-' + receipt.attemptId} receipt={receipt} state={state} />
           <OrderDecisionForm receipt={receipt} panes={panes} state={state} key={'decision-' + receipt.attemptId} />
           <OrderActions key={receipt.attemptId} state={state} receipt={receipt} panes={panes} onChanges={onChanges} onFeedback={onFeedback}
             onPane={receipt.waitingFor && visiblePaneLinks.includes(receipt.waitingFor.paneId) ? undefined : onPane} />

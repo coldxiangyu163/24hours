@@ -1,6 +1,6 @@
 import {
   API_ROUTES,
-  type OrderReceipt,
+  type OrderReceipt, type OrderBasePreview, type OrderBaseConfirmation,
   type DeliveryOverview,
   type DeliveryRecords,
   auditPageQuery, type DeliveryAudit, type DeliveryAuditPage,
@@ -786,7 +786,12 @@ export class DaemonApiClient {
     return this.request(API_ROUTES.order(workspaceId, externalId), { cache: 'no-store', signal });
   }
 
+  getOrderInput(workspaceId: string, externalId: string, signal?: AbortSignal): Promise<OrderBasePreview> {
+    return this.request(API_ROUTES.order(workspaceId, externalId) + '/input', { cache: 'no-store', signal });
+  }
+
   manageOrder(workspaceId: string, externalId: string, request:
+    | ({ action: 'confirm-base'; confirmHumanApproval: true } & OrderBaseConfirmation)
     | { action: 'start'; attemptId: string }
     | { action: 'retry-review'; attemptId: string; handoffId: string }
     | ({ action: 'resolve'; confirmHumanApproval: true } & OrderDecision)

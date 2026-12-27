@@ -74,6 +74,14 @@ The pane CLI supplies its own pane ID and hook credential. Never copy a develope
 - Re-check the current target and source in the existing Merge Gate. A passing receipt grants no additional merge authority. The local merge is a separate explicit operation. A pending finalization must be inspected before attempting anything else.
 - Single and dual modes require every reviewer named in the order. In a multi-seat Advisor synthesis workspace, name all independent reviewers and the separate `advisorPaneId`. Only after both independent approvals will the Advisor receive a synthesis request. Its delivery and decision appear in `synthesis`. Adaptive review still requires the workspace's existing per-commit decision. Supply enough independent reviewers to satisfy that policy.
 
+## When the target moves before the first assignment
+
+An independent waiting order may be blocked by a preceding merge. If its receipt has `pendingBaseSha`, use **Compare input versions** or the read-only `24h orders compare "$ORDER_ID" -w "$WORKSPACE_ID" --json`. This calls `GET /{externalId}/input`. The preview lists up to 12 paths for a compatible change. For overlapping scope or changed protected tests it lists the affected files.
+
+Only an operator can confirm a descendant commit with unchanged permitted files and protected tests. The service rechecks the original order, workspace policy and client configuration. An existing checkout, any prior handoff, an active assignment or a plan step precludes this update. Confirmation records the reason and both commits in `baseChanges` and the `base_confirmed` audit event. The original order file and task ID are unchanged. No work is dispatched or attempt consumed. Fetch a new receipt before separately starting the order. The old `attemptId` has expired.
+
+Keep the original document for offline inspection. Supply the complete, independently approved input using `node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" --confirmed-base "$CONFIRMED_SHA" < receipt.json`. If comparing with an earlier snapshot, put that file before the flag. Never derive the confirmation from the receipt being checked.
+
 ## Measured regression
 
 For a bug with a reproducible UI or performance symptom, add an optional metric to a criterion. This example counts saved titles that differ from an independent fixture.

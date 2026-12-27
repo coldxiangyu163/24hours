@@ -59,7 +59,7 @@ export function deliveryAudit(ctx: StoreContext, workspaceId: string, hours: 24 
     WHERE f.workspace_id = ? AND f.recorded_at BETWEEN ? AND ? AND f.id <= ? ORDER BY f.recorded_at DESC, f.id DESC`)
     .iterate(workspaceId, windowStart, windowEnd, boundary);
   const counts: DeliveryAudit['counts'] = { intake: 0, assignment_write: 0, received: 0, submission: 0,
-    repair: 0, review_replacement: 0, no_progress: 0, manual_repair: 0, manual_archive: 0, merged: 0 };
+    repair: 0, review_replacement: 0, no_progress: 0, manual_repair: 0, manual_archive: 0, base_confirmed: 0, merged: 0 };
   const entries: DeliveryAuditEntry[] = [];
   let repeatedWrites = 0, uncertainWrites = 0, humanMerges = 0, advisorMerges = 0;
   let matched = 0, mismatched = 0, unknownProof = 0, truncated = false;

@@ -2,10 +2,14 @@
 // Stdin is a receipt. Optionally compare it to the latest previously observed raw receipt.
 import { readFileSync } from 'node:fs';
 import { stdin } from 'node:process';
+import { isDeepStrictEqual } from 'node:util';
 import { text } from 'node:stream/consumers';
 
-const [file, workspaceId, previousFile] = process.argv.slice(2);
-if (!file || !workspaceId) throw new Error('Use: node check-receipt.mjs <order.json> <workspace-id> [known-receipt.json] < receipt.json');
+const [file, workspaceId, ...args] = process.argv.slice(2);
+const previousFile = args[0] && !args[0].startsWith('--') ? args.shift() : undefined;
+if (!file || !workspaceId || (args.length && (args.length !== 2 || args[0] !== '--confirmed-base'))) {
+  throw new Error('Use: node check-receipt.mjs <order.json> <workspace-id> [known-receipt.json] [--confirmed-base <SHA>] < receipt.json');
+}
 const order = JSON.parse(readFileSync(file, 'utf8'));
 const r = JSON.parse(await text(stdin));
 const sha = r.candidateSha;
@@ -20,9 +24,29 @@ const distinct = (items, get) => Array.isArray(items) && items.every(v => nonemp
 const sameSet = (a, b) => distinct(a, x => x) && distinct(b, x => x) &&
   a.length === b.length && a.every(v => b.includes(v));
 
+// Never take a replacement input on faith from the receipt being checked.
+const changes = r.baseChanges ?? [];
+const baseSha = args[1] ?? order.baseSha;
+const firstAttempt = r.history?.[0]?.attemptId ?? r.attemptId;
+function confirmedInput() {
+  if (!commit(baseSha) || !distinct(changes, c => c.requestId)) return false;
+  if (!changes.length) return baseSha === order.baseSha;
+  if (r.plan || !args[1] || changes.at(-1).toSha !== baseSha) return false;
+  if (!distinct([...changes.map(c => c.attemptId), firstAttempt], value => value)) return false;
+  return changes.every((c, i) =>
+    id(c.requestId) && id(c.attemptId) && id(c.nextAttemptId) && nonempty(c.reason) &&
+    sequence(i ? changes[i - 1].at : c.at, c.at, r.observedAt) &&
+    Number.isSafeInteger(c.changedFiles) && c.changedFiles >= 0 &&
+    commit(c.toSha) && c.fromSha === (i ? changes[i - 1].toSha : order.baseSha) && c.fromSha !== c.toSha &&
+    c.nextAttemptId === (changes[i + 1]?.attemptId ?? firstAttempt));
+}
+if (!confirmedInput()) {
+  throw new Error('The original input changed. Check the recorded decisions and supply only an independently confirmed base.');
+}
+
 const matches = order.schema === '24hours.order.v1' && order.executor === '24hours' &&
   r.schema === '24hours.receipt.v1' && r.executor === order.executor &&
-  workspaceId === r.workspaceId && id(r.externalId) && r.externalId === order.externalId && r.baseSha === order.baseSha &&
+  workspaceId === r.workspaceId && id(r.externalId) && r.externalId === order.externalId && r.baseSha === baseSha &&
   id(r.taskId) && id(r.attemptId) && id(r.owner?.paneId) && nonempty(r.targetBranch) && commit(order.baseSha) &&
   r.goal === order.goal.trim() && Number.isSafeInteger(r.revision) && r.revision > 0 &&
   timestamp(r.observedAt) && Number.isSafeInteger(r.attempt) && Array.isArray(r.history) && r.attempt === r.history.length + 1 &&
@@ -36,12 +60,19 @@ if (previousFile) {
   const same = prior.attempt === r.attempt;
   const lineage = same ? r : r.history[prior.attempt - 1];
   const observed = Date.parse(prior.observedAt);
+  const known = prior.baseChanges ?? [];
+  const replacement = changes[known.length];
+  const sameInput = !replacement && prior.baseSha === r.baseSha && prior.attemptId === lineage?.attemptId;
+  const waitingAtChange = replacement && prior.attempt === 1 && prior.attemptId === replacement.attemptId &&
+    prior.baseSha === replacement.fromSha && !prior.candidateSha && !prior.receivedAt && !prior.execution &&
+    !prior.accepted && !prior.merged && prior.delivery?.status === 'not_sent' && sequence(prior.observedAt, replacement.at);
   if (prior.schema !== r.schema || prior.externalId !== r.externalId || prior.workspaceId !== r.workspaceId ||
-      prior.taskId !== r.taskId || prior.baseSha !== r.baseSha || prior.targetBranch !== r.targetBranch ||
+      prior.taskId !== r.taskId || prior.targetBranch !== r.targetBranch ||
+      !Array.isArray(known) || !isDeepStrictEqual(known, changes.slice(0, known.length)) || (!sameInput && !waitingAtChange) ||
       !Number.isSafeInteger(prior.revision) || prior.revision > r.revision ||
       !Number.isSafeInteger(prior.attempt) || prior.attempt < 1 || prior.attempt > r.attempt ||
       !timestamp(prior.observedAt) || observed > Date.parse(r.observedAt) ||
-      prior.attemptId !== lineage?.attemptId || prior.owner?.paneId !== (same ? r.owner?.paneId : lineage.owner) ||
+      prior.owner?.paneId !== (same ? r.owner?.paneId : lineage.owner) ||
       (prior.candidateSha && prior.candidateSha !== (same ? sha : lineage.headSha)) ||
       (prior.merged && (!r.merged || prior.mergeReceipt?.mergedSha !== r.mergeReceipt?.mergedSha)) ||
       (observed === Date.parse(r.observedAt) && prior.revision === r.revision && prior.accepted !== r.accepted)) {
@@ -59,7 +90,7 @@ function sameMetric(a, b) {
 function measured(criterion) {
   const expected = criterion.metric;
   const m = r.measurements.find(item => item.criterionId === criterion.id);
-  if (!m || m.outcome !== 'passed' || m.baseSha !== order.baseSha || m.candidateSha !== sha ||
+  if (!m || m.outcome !== 'passed' || m.baseSha !== baseSha || m.candidateSha !== sha ||
       !sameMetric(expected, m.metric) || ![0, 1].includes(m.baselineExitCode) ||
       !Number.isFinite(m.baseline) || !Number.isFinite(m.candidate) ||
       !Array.isArray(m.tests) || !expected.testFiles.length ||
@@ -78,10 +109,10 @@ function measured(criterion) {
 
 const merge = r.mergeReceipt;
 const local = r.merged === true && r.status === 'merged' && merge?.ok === true && merge.pushed === false &&
-  merge.taskId === r.taskId && merge.targetBefore === order.baseSha && merge.headSha === sha && commit(sha) &&
+  merge.taskId === r.taskId && merge.targetBefore === baseSha && merge.headSha === sha && commit(sha) &&
   merge.targetBranch === r.targetBranch && nonempty(merge.sourceBranch) && ['human', 'advisor'].includes(merge.mergedBy) &&
   ['merge', 'squash', 'ff-only'].includes(merge.strategy) && (merge.strategy !== 'ff-only' || merge.mergedSha === sha) &&
-  commit(merge.mergedSha) && merge.mergedSha !== order.baseSha && sequence(merge.mergedAt, r.observedAt);
+  commit(merge.mergedSha) && merge.mergedSha !== baseSha && sequence(merge.mergedAt, r.observedAt);
 const current = r.status === 'accepted' && r.merged === false && !merge && commit(sha) && r.currentHeadSha === sha;
 const delivered = transport => id(transport?.id) && transport.status === 'delivered';
 const approved = vote => vote?.decision === 'approved' && vote.headSha === sha && nonempty(vote.summary) &&
@@ -95,7 +126,7 @@ const claimed = r.accepted === true || r.merged === true || !!merge || ['accepte
 if (claimed) {
   requireProof('revision', (current || local) && r.accepted === true && Array.isArray(r.blockers) && !r.blockers.length &&
     Number.isSafeInteger(r.maxAttempts) && r.attempt <= r.maxAttempts &&
-    !r.history.some(h => h.headSha === sha) && !r.repeatedCandidate && sha !== order.baseSha);
+    !r.history.some(h => h.headSha === sha) && !r.repeatedCandidate && sha !== baseSha);
   requireProof('assignment', delivered(r.delivery) && sequence(r.delivery.at, r.receivedAt, r.execution?.completedAt));
   requireProof('submission', r.execution?.headSha === sha && nonempty(r.execution?.summary) &&
     Array.isArray(r.risks) && r.risks.every(nonempty));
@@ -134,7 +165,7 @@ const accepted = claimed && !gaps.length;
 const uncertain = claimed && !accepted;
 console.log(JSON.stringify({
   externalId: r.externalId, workspaceId, taskId: r.taskId, attemptId: r.attemptId, owner: r.owner.paneId,
-  revision: r.revision, attempt: r.attempt, observedAt: r.observedAt, candidateSha: sha, accepted, merged: local,
+  baseSha, revision: r.revision, attempt: r.attempt, observedAt: r.observedAt, candidateSha: sha, accepted, merged: local,
   status: uncertain ? 'unknown' : r.status,
   next: uncertain ? 'inspect_without_resending' : r.next, risks: r.risks, blockers: r.blockers, evidenceGaps: gaps,
 }, null, 2));

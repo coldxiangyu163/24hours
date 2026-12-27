@@ -5,7 +5,7 @@ import {
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { measurementsPassed } from './measurements.js';
 import type { DaemonStore } from '../store.js';
-import type { OrderRecord } from '../store/domains/orders.js';
+import { executionContract, type OrderRecord } from '../store/domains/orders.js';
 
 export function orderMemberMatches(record: OrderRecord, workspace: WorkspaceConfig, member: OrderMember, role: 'dev' | 'review' | 'advisor') {
   const pane = workspace.panes.find(p => p.id === member.paneId && p.role === role &&
@@ -59,7 +59,8 @@ export function orderBlockers(
   if (!key) return [];
   const order = store.getOrder(key);
   if (!order || order.workspaceId !== workspace.id || order.taskId !== task.id) return ['ORDER_MISSING'];
-  const { current, contract } = order;
+  const { current } = order;
+  const contract = executionContract(order);
   const blockers = new Set<string>();
   if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
   if (contract.baseSha !== target || order.targetBranch !== workspace.defaultBranch) blockers.add('ORDER_BASE_CHANGED');
@@ -114,7 +115,7 @@ export function mergeAuditProof(
     votes.some(v => v.decision && v.decision !== 'approved') || verification?.passed === false;
   const complete = submittedSha && verificationSha && task.verifiedSha && task.reviewedSha &&
     approvals.length > 0 && approvals.length === votes.length &&
-    measurementsPassed(order.contract, order.current.measurements, candidateSha) &&
+    measurementsPassed(executionContract(order), order.current.measurements, candidateSha) &&
     !getUnresolvedUserRequirementFeedback(task, candidateSha).length;
   return { actor, candidateSha, mergedSha, submittedSha, verificationSha, approvals, required: votes.length,
     result: mismatch ? 'mismatched' : complete ? 'matched' : 'unknown' };

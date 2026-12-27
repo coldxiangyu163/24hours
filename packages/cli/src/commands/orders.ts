@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   auditPageQuery, matchesAuditPage, validAuditCursor,
-  API_ROUTES, fullOrderSha, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
+  API_ROUTES, fullOrderSha, isOrderBasePreview, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type DeliveryAudit, type OrderReceipt,
 } from '@24hours/shared';
 import { CliUsageError, getBoolOption, getStringListOption, getStringOption } from '../args.js';
 import type { CliCommandContext } from './context.js';
@@ -16,6 +16,8 @@ function summary(order: OrderReceipt) {
     'Owner: ' + order.owner.name + ' (' + order.owner.paneId + ')  Attempt: ' + order.attemptId,
     'Delivery: ' + order.delivery.status + '  Received: ' + (order.receivedAt ?? 'unconfirmed'),
     'Base: ' + order.targetBranch + ' @ ' + order.baseSha,
+    ...(order.baseChanges ?? []).map(change => 'Confirmed input: ' + change.fromSha + ' → ' + change.toSha + ' — ' + change.reason),
+    ...(order.pendingBaseSha ? ['New target: ' + order.pendingBaseSha + ' · inspect with 24h orders compare ' + order.externalId] : []),
     'Candidate: ' + (order.candidateSha ?? 'none') + (order.merged ? '' : '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed')),
     ...(order.waitingFor ? ['Check terminal: ' + order.waitingFor.name + ' (' + order.waitingFor.paneId + ') · ' + order.waitingFor.reason] : []),
     'Execution: ' + (order.execution?.summary ?? 'unconfirmed'),
@@ -49,13 +51,13 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
   const [action, id, decision] = rest;
   const value = (key: string) => getStringOption(options, key)?.trim();
   const flags: Record<string, string[]> = {
-    import: ['file'], show: [], start: ['attempt'], ack: ['attempt'],
+    import: ['file'], show: [], compare: [], start: ['attempt'], ack: ['attempt'],
     submit: ['attempt', 'sha', 'message', 'risk'], review: ['attempt', 'sha', 'message'],
     retry: ['attempt', 'message', 'assign', 'sha'], 'retry-review': ['attempt'],
   };
   if (!action || !Object.hasOwn(flags, action) || Object.keys(options).some(k => !flags[action]!.includes(k)) ||
       rest.length !== (action === 'import' ? 1 : action === 'review' || action === 'retry-review' ? 3 : 2)) {
-    throw new CliUsageError('Use 24h orders import|show|start|ack|submit|review|retry|retry-review. See 24h help.');
+    throw new CliUsageError('Use 24h orders import|show|compare|start|ack|submit|review|retry|retry-review. See 24h help.');
   }
   let body: unknown;
   let expectedId: string;
@@ -72,6 +74,20 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
   } else {
     if (!validOrderId(id)) throw new CliUsageError('Provide the external business ID.');
     expectedId = id;
+    if (action === 'compare') {
+      const ws = await client.resolveWorkspaceId(globals, env, cwd);
+      const result = await client.request<unknown>('GET', API_ROUTES.order(ws, id) + '/input');
+      if (!isOrderBasePreview(result) || result.workspaceId !== ws || result.externalId !== id) {
+        throw new Error('The daemon did not confirm this input comparison.');
+      }
+      printOutput(globals.json, result, [
+        'Input comparison: ' + id + ' · ' + result.result,
+        result.targetBranch + '  ' + result.fromSha + ' → ' + result.toSha,
+        'Changed files: ' + result.changedFiles, ...result.paths.map(path => '  ' + path),
+        'Read only. No input changed and no assignment was sent.',
+      ].join('\n'));
+      return 0;
+    }
     if (action !== 'show') {
       const attemptId = value('attempt');
       if (!validOrderId(attemptId)) throw new CliUsageError('Use the current --attempt from orders show.');
@@ -133,7 +149,7 @@ export async function handleDeliveryCommand({ rest, options, globals, client, en
     'Tracking since ' + audit.trackingSince + (audit.partialWindow ? ' · partial window' : ''),
     'Intake ' + c.intake + ' · writes started ' + c.assignment_write + ' · acknowledged ' + c.received + ' · submitted ' + c.submission,
     'Coordinator actions: ' + c.repair + ' repairs · ' + c.review_replacement + ' review replacements',
-    'Owner decisions: ' + (c.manual_repair ?? 0) + ' extra attempts · ' + (c.manual_archive ?? 0) + ' archives',
+    'Owner decisions: ' + (c.manual_repair ?? 0) + ' extra attempts · ' + (c.manual_archive ?? 0) + ' archives · ' + (c.base_confirmed ?? 0) + ' confirmed inputs',
     'Local merges: ' + audit.humanMerges + ' human · ' + audit.advisorMerges + ' Advisor',
     'Candidate evidence: ' + audit.matched + ' matched · ' + audit.mismatched + ' mismatched · ' + audit.unknownProof + ' unknown',
     'Repeated assignment writes: ' + audit.repeatedWrites + ' · uncertain writes: ' + audit.uncertainWrites +

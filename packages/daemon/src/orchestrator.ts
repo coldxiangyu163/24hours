@@ -1211,13 +1211,14 @@ export class Orchestrator {
     workspaceId: string,
     taskId: string,
     req: CreateHandoffRequest,
+    validateCheckout?: (prepared: Task) => Promise<void>,
   ): Promise<CreateHandoffResponse> {
     const workspace = this.store.getWorkspace(workspaceId);
     if (!workspace) {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    const dispatch = (task: Task) => this.performHandoff(workspace, task, req);
+    const dispatch = (task: Task) => this.performHandoff(workspace, task, req, validateCheckout);
     return req.creationRequestId
       ? this.runTaskExclusive(workspaceId, taskId, dispatch)
       : this.runTaskOperation(workspaceId, taskId, dispatch);
@@ -1227,6 +1228,7 @@ export class Orchestrator {
     workspace: WorkspaceConfig,
     task: Task,
     req: CreateHandoffRequest,
+    validateCheckout?: (prepared: Task) => Promise<void>,
   ): Promise<CreateHandoffResponse> {
     const workspaceId = workspace.id;
     assertDispatchOpen(task, req.kind);
@@ -1451,6 +1453,11 @@ export class Orchestrator {
       checkInitialAssignment();
     }
 
+    if (validateCheckout) {
+      await validateCheckout(task);
+      task = this.requireTask(workspaceId, task.id);
+      assertDispatchOpen(task, req.kind);
+    }
     assertRecipient(this.store.getPaneInWorkspace(workspaceId, effectiveTarget.id), effectiveTarget);
     // Recheck after async worktree provisioning before mutating task status, rounds, or alerts.
     if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {

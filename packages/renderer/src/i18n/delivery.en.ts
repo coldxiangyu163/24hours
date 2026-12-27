@@ -426,6 +426,26 @@ export const DELIVERY_EN = {
   'order.audit.manual_repair': 'Extra attempts authorized',
   'order.audit.manual_archive': 'Ended by owner',
 
+  // Reviewing a changed input before the first dispatch
+  'order.input.compare': 'Compare input versions',
+  'order.input.reading': 'Comparing the two commits…',
+  'order.input.failed': 'Could not verify the change. The original input is still in place.',
+  'order.input.stale': 'The target or assignment changed. Check the latest version before confirming.',
+  'order.input.compatible': 'The permitted files and any protected tests are unchanged.',
+  'order.input.diverged': 'The new target does not descend from the approved commit. Check the branch history before requesting another order.',
+  'order.input.scope_changed': 'Files in scope changed. Review the scope with the requester before placing a revised order.',
+  'order.input.tests_changed': 'A protected test changed. Review the checks with the requester before placing a revised order.',
+  'order.input.count': 'Files changed on target · {n}',
+  'order.input.limit': 'Showing the first {n} paths.',
+  'order.input.scope': 'Permitted files',
+  'order.input.reason': 'Why the same work is still needed',
+  'order.input.ack': 'Use {sha} as the new input. Sending the assignment is a separate step.',
+  'order.input.confirm': 'Confirm new input',
+  'order.input.recheck': 'Compare again',
+  'order.input.history': 'Confirmed input changes',
+  'order.input.ready': 'Input updated to {sha}. Confirm separately to start.',
+  'order.audit.base_confirmed': 'Input changes confirmed',
+
   // Owner decisions
   'order.decision.title': 'Owner decision',
   'order.decision.authorize_once': 'Allow one extra attempt',

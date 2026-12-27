@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fullOrderSha, RECEIPT_SCHEMA, type OrderReceipt } from '@24hours/shared';
-import { apiClient } from '../../api/client';
+import { apiClient, ApiClientError } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useAppStore } from '../../store/appStore';
 
@@ -10,6 +10,10 @@ type View = { receipt?: OrderReceipt; error?: boolean; loading: boolean };
 export function matchesOrder(value: OrderReceipt | undefined, workspaceId: string, taskId: string, id: string): value is OrderReceipt {
   return value?.schema === RECEIPT_SCHEMA && value.workspaceId === workspaceId && value.taskId === taskId &&
     value.externalId === id && value.executor === '24hours' && !!value.attemptId && !!value.owner?.paneId &&
+    (!value.pendingBaseSha || (fullOrderSha(value.pendingBaseSha) && value.pendingBaseSha !== value.baseSha && !value.plan)) &&
+    (!value.baseChanges || Array.isArray(value.baseChanges) && value.baseChanges.every((change, i) =>
+      fullOrderSha(change?.fromSha) && fullOrderSha(change.toSha) && typeof change.reason === 'string' &&
+      change.toSha === (value.baseChanges?.[i + 1]?.fromSha ?? value.baseSha))) &&
     Array.isArray(value.actions) && Array.isArray(value.reviewers) && Array.isArray(value.acceptance) &&
     Array.isArray(value.artifacts) && Array.isArray(value.risks) && Array.isArray(value.history) &&
     Array.isArray(value.requirements) && Array.isArray(value.blockers) && Array.isArray(value.allowedPaths) &&
@@ -24,9 +28,11 @@ export function matchesOrder(value: OrderReceipt | undefined, workspaceId: strin
 export function useOrderReceipt(workspaceId: string, taskId: string, id: string) {
   const machine = useAppStore(s => s.activeMachineId);
   const connected = useAppStore(s => s.wsStatus === 'connected');
+  const lastConnection = useRef(connected);
   const [view, setView] = useState<View>({ loading: true });
   const [saving, setSaving] = useState(false);
   const [interrupted, setInterrupted] = useState<Request>();
+  const [rejectedInput, setRejectedInput] = useState<string>();
   const [confirmedAttempt, setConfirmedAttempt] = useState<string>();
   const session = useRef<{ refresh: () => void; pending?: boolean } | null>(null);
   const refresh = useCallback(() => session.current?.refresh(), []);
@@ -95,6 +101,7 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     session.current = { refresh: load };
     setSaving(false);
     setInterrupted(undefined);
+    setRejectedInput(undefined);
     setConfirmedAttempt(undefined);
     setView({ loading: true });
     load();
@@ -108,7 +115,13 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
       window.removeEventListener('focus', focus);
       document.removeEventListener('visibilitychange', focus);
     };
-  }, [workspaceId, id, taskId, machine, connected]);
+  }, [workspaceId, id, taskId, machine]);
+
+  useEffect(() => {
+    if (lastConnection.current === connected) return;
+    lastConnection.current = connected;
+    refresh();
+  }, [connected, refresh]);
 
   const manage = async (request: Request) => {
     const live = session.current;
@@ -117,13 +130,18 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     live.pending = true;
     setSaving(true);
     setInterrupted(undefined);
+    setRejectedInput(undefined);
     setConfirmedAttempt(undefined);
     try {
       const next = await apiClient.manageOrder(workspaceId, id, request);
       if (!matchesOrder(next, workspaceId, taskId, id)) throw new Error('ORDER_CHANGED');
-    } catch {
+    } catch (error) {
       // Never retry a mutation on a dropped response. Refresh the original business ID.
-      if (session.current === live) setInterrupted(request);
+      if (session.current === live) {
+        if (request.action === 'confirm-base' && error instanceof ApiClientError && error.status === 409) {
+          setRejectedInput(request.requestId);
+        } else setInterrupted(request);
+      }
     } finally {
       if (session.current === live) {
         live.pending = false;
@@ -133,7 +151,10 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     }
   };
   const latest = view.receipt;
-  const matched = latest && interrupted && (interrupted.action === 'resolve'
+  const matched = latest && interrupted && (interrupted.action === 'confirm-base'
+    ? latest.baseChanges?.some(c => c.requestId === interrupted.requestId && c.attemptId === interrupted.attemptId &&
+      c.fromSha === interrupted.fromSha && c.toSha === interrupted.toSha && c.reason === interrupted.reason)
+    : interrupted.action === 'resolve'
     ? latest.decisions?.some(d => d.requestId === interrupted.requestId)
     : interrupted.action === 'retry'
     ? latest.attemptId !== interrupted.attemptId && latest.history.at(-1)?.attemptId === interrupted.attemptId &&
@@ -146,5 +167,5 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     setInterrupted(undefined);
   }, [matched, latest]);
   const recovered = !!latest && (matched || latest.attemptId === confirmedAttempt);
-  return { ...view, refresh, manage, saving, recovered, uncertain: !!interrupted && !recovered };
+  return { ...view, refresh, manage, saving, recovered, rejectedInput, uncertain: !!interrupted && !recovered };
 }

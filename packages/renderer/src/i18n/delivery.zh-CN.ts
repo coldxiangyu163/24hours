@@ -428,6 +428,26 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.audit.manual_repair': '人工追加轮次',
   'order.audit.manual_archive': '人工结束委托',
 
+  // Reviewing a changed input before the first dispatch
+  'order.input.compare': '核对新起点',
+  'order.input.reading': '正在比较两个提交…',
+  'order.input.failed': '暂时无法核对版本变化，原起点保持不变。',
+  'order.input.stale': '目标版本或指派已变化，请重新核对后再确认。',
+  'order.input.compatible': '两版的授权文件和约定测试一致。',
+  'order.input.diverged': '当前目标并非原提交的后续版本。请核查分支历史，原委托暂不派发。',
+  'order.input.scope_changed': '委托范围内的文件已经变化。请先与委托方核对范围，原单不会自动派发。',
+  'order.input.tests_changed': '约定的测试文件已经变化。请先与委托方核对验收条件，原单不会自动派发。',
+  'order.input.count': '目标分支变动文件 · {n}',
+  'order.input.limit': '仅展示前 {n} 个路径。',
+  'order.input.scope': '允许修改',
+  'order.input.reason': '沿用原委托的理由',
+  'order.input.ack': '我确认改用 {sha} 作为起点。确认后仍需另行派发。',
+  'order.input.confirm': '确认新起点',
+  'order.input.recheck': '重新核对',
+  'order.input.history': '起点确认记录',
+  'order.input.ready': '起点已更新为 {sha}，请另行确认派发。',
+  'order.audit.base_confirmed': '人工确认新起点',
+
   // Owner decisions
   'order.decision.title': '人工决定',
   'order.decision.authorize_once': '再授权一轮',

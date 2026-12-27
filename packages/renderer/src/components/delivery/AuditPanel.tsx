@@ -81,6 +81,7 @@ export function AuditPanel({ workspaceId, hours, observedAt, openTask }: Props) 
               {counter('order.audit.advisor', current.advisorMerges)}
               {counter('order.audit.manual_repair', current.counts.manual_repair ?? 0)}
               {counter('order.audit.manual_archive', current.counts.manual_archive ?? 0)}
+              {counter('order.audit.base_confirmed', current.counts.base_confirmed ?? 0)}
             </dl>
           </section>
           <section>

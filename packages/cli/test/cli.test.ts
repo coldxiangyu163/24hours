@@ -4814,6 +4814,32 @@ it('reports daemon attention, live pane queues and single receipts using only re
   expect(calls.every(call => call.startsWith('GET '))).toBe(true);
 });
 
+it('compares a queued input by a read-only request and has no command to authorize it', async () => {
+  const calls: string[] = [];
+  const out: string[] = [];
+  const preview = {
+    workspaceId: 'ws', taskId: 'task-one', externalId: 'studio.docs', attemptId: 'original', targetBranch: 'main',
+    fromSha: 'a'.repeat(40), toSha: 'b'.repeat(40), changedFiles: 1, paths: ['公告.md'], result: 'compatible',
+  };
+  const run = (...args: string[]) => runCli(['orders', ...args], {
+    env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'ws' },
+    stdout: s => out.push(s), stderr: s => out.push(s),
+    fetchImpl: async (url, init) => {
+      calls.push(init?.method + ' ' + new URL(String(url)).pathname);
+      return Response.json(preview);
+    },
+  });
+  expect(await run('compare', 'studio.docs')).toBe(0);
+  expect(out[0]).toContain('公告.md');
+  expect(await run('compare', 'studio.docs', '--json')).toBe(0);
+  expect(JSON.parse(out[1]!)).toEqual(preview);
+  expect(await run('confirm-base', 'studio.docs')).toBe(2);
+  expect(await run('compare', 'studio.docs', '--force')).toBe(2);
+  expect(calls).toEqual(Array(2).fill('GET /api/workspaces/ws/orders/studio.docs/input'));
+  preview.workspaceId = 'unrelated';
+  expect(await run('compare', 'studio.docs', '--json')).not.toBe(0);
+});
+
 it('imports bounded orders, reports the separate milestones and never guesses an attempt or a reviewer', async () => {
   const dir = mkdtempSync(join(tmpdir(), '24h-cli-order-'));
   const calls: { path: string; method?: string; body?: unknown }[] = [];

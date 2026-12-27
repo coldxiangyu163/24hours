@@ -109,6 +109,34 @@ export interface OrderDecision {
   developerPaneId?: string;
 }
 
+/** A comparison is read-only. Both commits are rechecked when the operator confirms. */
+export interface OrderBasePreview {
+  workspaceId: string;
+  taskId: string;
+  externalId: string;
+  attemptId: string;
+  targetBranch: string;
+  fromSha: string;
+  toSha: string;
+  result: 'compatible' | 'diverged' | 'scope_changed' | 'tests_changed';
+  changedFiles: number;
+  paths: string[];
+}
+
+export interface OrderBaseConfirmation {
+  requestId: string;
+  attemptId: string;
+  fromSha: string;
+  toSha: string;
+  reason: string;
+}
+
+export interface OrderBaseChange extends OrderBaseConfirmation {
+  at: string;
+  nextAttemptId: string;
+  changedFiles: number;
+}
+
 export interface OrderReceipt {
   schema: typeof RECEIPT_SCHEMA;
   revision: number;
@@ -116,6 +144,9 @@ export interface OrderReceipt {
   actions: ('start' | 'retry')[];
   humanActions?: OrderDecision['decision'][];
   decisions?: (OrderDecision & { at: string })[];
+  /** The target has advanced before any assignment. This only permits a comparison. */
+  pendingBaseSha?: string;
+  baseChanges?: OrderBaseChange[];
   waitingFor?: {
     paneId: string;
     name: string;
@@ -199,6 +230,14 @@ export function validOrderId(value: unknown): value is string {
 
 export function fullOrderSha(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+}
+
+export function isOrderBasePreview(value: unknown): value is OrderBasePreview {
+  return isRecord(value) && typeof value.result === 'string' && ['compatible', 'diverged', 'scope_changed', 'tests_changed'].includes(value.result) &&
+    validOrderId(value.workspaceId) && validOrderId(value.externalId) && validOrderId(value.taskId) && validOrderId(value.attemptId) &&
+    typeof value.targetBranch === 'string' && !!value.targetBranch && fullOrderSha(value.fromSha) && fullOrderSha(value.toSha) &&
+    value.fromSha !== value.toSha && typeof value.changedFiles === 'number' && Number.isSafeInteger(value.changedFiles) &&
+    value.changedFiles >= 0 && Array.isArray(value.paths) && value.paths.every(validOrderPath);
 }
 
 export function validOrderText(value: unknown, max = 2000): value is string {

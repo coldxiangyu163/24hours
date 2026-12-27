@@ -118,14 +118,18 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
   }
   const service = new WorkOrderService(ctx);
   const id = parts[4];
+  if (method === 'GET' && parts.length === 6 && parts[5] === 'input' && validOrderId(id)) {
+    sendJson(res, 200, await service.compareInput(workspace, id), noStoreHeaders);
+    return true;
+  }
   if (method === 'GET' && parts.length === 5 && validOrderId(id)) {
     sendJson(res, 200, await service.receipt(workspace, id), noStoreHeaders);
     return true;
   }
   if (method !== 'POST') return false;
-  const action = parts[5];
+  const action = parts[5] ?? '';
   const header = (key: string) => typeof req.headers[key] === 'string' ? req.headers[key].trim() : '';
-  if (parts.length === 4 || action === 'start' || action === 'retry' || action === 'resolve' || action === 'retry-review') {
+  if (parts.length === 4 || ['start', 'retry', 'resolve', 'retry-review', 'confirm-base'].includes(action)) {
     if (managed) {
       throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only the external intake may dispatch or retry a work order.');
     }
@@ -135,7 +139,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
       return true;
     }
   }
-  if (parts.length !== 6 || !validOrderId(id) || !action || !['ack', 'submit', 'review', 'retry', 'resolve', 'retry-review', 'start'].includes(action)) return false;
+  if (parts.length !== 6 || !validOrderId(id) || !action || !['ack', 'submit', 'review', 'retry', 'resolve', 'retry-review', 'start', 'confirm-base'].includes(action)) return false;
   const actor = { paneId: header('x-pane-id'), hookToken: header('x-hook-token') };
   const receipt = await service.mutate(workspace, id, action, await readJsonBody(req), actor);
   sendJson(res, 200, receipt, noStoreHeaders);

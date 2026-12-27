@@ -1,6 +1,6 @@
 import {
   canReceiveTaskPrompt, fullOrderSha, isRecord, onlyKeys, parseWorkOrder, validOrderId, validOrderText,
-  type OrderCompletion, type OrderDecision, type OrderMember, type OrderReceipt, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
+  type OrderBaseConfirmation, type OrderBasePreview, type OrderCompletion, type OrderDecision, type OrderMember, type OrderReceipt, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
 import { TASK_COMPLETION_ALERT_KINDS } from '../taskAlerts.js';
@@ -8,12 +8,12 @@ import { newId } from '../execUtil.js';
 import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
 import type { Fact } from '../store/domains/deliveryFacts.js';
-import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
+import { executionContract, matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes, reviewKey } from './evidence.js';
 import { rulesForOrder } from './memory.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
-import { readOrderReceipt } from './receipt.js';
+import { readOrderReceipt, unstartedOrder } from './receipt.js';
 
 export type Services = Pick<DaemonRouteContext, 'store' | 'orchestrator' | 'gitManager' | 'wsHub' | 'ptyManager'>;
 type Actor = { paneId: string; hookToken: string };
@@ -46,6 +46,16 @@ function receiptAction(input: Record<string, unknown>): OrderCompletion | OrderR
     return invalid('Completion requires an explicit risks array. Review requires a decision.');
   }
   return { ...fields, risks: input.risks };
+}
+
+function confirmInput(raw: Record<string, unknown>): OrderBaseConfirmation {
+  const { requestId, attemptId, fromSha, toSha, reason } = raw;
+  if (!onlyKeys(raw, ['requestId', 'attemptId', 'fromSha', 'toSha', 'reason', 'confirmHumanApproval']) ||
+      raw.confirmHumanApproval !== true || !validOrderId(requestId) || !validOrderId(attemptId) ||
+      !fullOrderSha(fromSha) || !fullOrderSha(toSha) || fromSha === toSha || !validOrderText(reason, 1000)) {
+    return invalid('Confirm both input revisions, the waiting assignment and a reason.');
+  }
+  return { requestId, attemptId, fromSha, toSha, reason: reason.trim() };
 }
 
 function humanDecision(raw: Record<string, unknown>): OrderDecision {
@@ -169,12 +179,48 @@ export class WorkOrderService {
     return { created: created.created, receipt: await this.receipt(ws, contract.externalId) };
   }
 
+  async compareInput(ws: WorkspaceConfig, id: string): Promise<OrderBasePreview> {
+    const receipt = await this.receipt(ws, id);
+    const order = this.find(ws.id, id);
+    const { attemptId, taskId, targetBranch, baseSha, pendingBaseSha } = receipt;
+    if (!pendingBaseSha || receipt.revision !== order.revision) {
+      return conflict('ORDER_INPUT_STALE', 'Only an untouched, waiting order with a changed target can be compared.');
+    }
+    const result = await this.ctx.gitManager.compareOrderInput(ws.repoPath, executionContract(order), pendingBaseSha);
+    await this.assertBase(ws, pendingBaseSha);
+    const latest = this.ctx.store.getWorkspace(ws.id);
+    if (!latest || latest.updatedAt !== ws.updatedAt || !this.available(latest, order) ||
+        !unstartedOrder(this.ctx.store, order, this.ctx.store.getTask(taskId)) ||
+        this.find(ws.id, id).revision !== order.revision) {
+      return conflict('ORDER_INPUT_STALE', 'Check the latest workspace and original assignment.');
+    }
+    return { workspaceId: ws.id, taskId, externalId: id, attemptId, targetBranch, fromSha: baseSha, toSha: pendingBaseSha, ...result };
+  }
+
   async mutate(ws: WorkspaceConfig, id: string, action: string, raw: unknown, actor?: Actor) {
     if (!isRecord(raw) || !validOrderId(raw.attemptId)) return invalid('A current attemptId is required.');
     const initial = this.find(ws.id, id);
     await this.ctx.orchestrator.runTaskExclusive(ws.id, initial.taskId, async task => {
       const order = this.find(ws.id, id);
       const current = order.current;
+      if (action === 'confirm-base') {
+        const change = confirmInput(raw);
+        const previous = order.baseChanges?.find(item => item.requestId === change.requestId);
+        if (previous) {
+          if (previous.attemptId === change.attemptId && previous.fromSha === change.fromSha &&
+              previous.toSha === change.toSha && previous.reason === change.reason) return;
+          conflict('ORDER_DECISION_CONFLICT', 'This request already records a different confirmation.');
+        }
+        const preview = await this.compareInput(ws, id);
+        if (preview.attemptId !== change.attemptId || preview.fromSha !== change.fromSha || preview.toSha !== change.toSha ||
+            preview.result !== 'compatible') conflict('ORDER_INPUT_STALE', 'Inspect the new input before confirming.');
+        // Invalidate late starts from the previous input. No developer attempt has actually run.
+        order.current = newAttempt(current.owner);
+        order.baseChanges = [...order.baseChanges ?? [], { ...change, at: order.current.createdAt,
+          nextAttemptId: order.current.id, changedFiles: preview.changedFiles }];
+        this.save(order, { event: 'base_confirmed', headSha: change.toSha });
+        return;
+      }
       const decision = action === 'resolve' ? humanDecision(raw) : undefined;
       const saved = decision && order.decisions?.find(item => item.requestId === decision.requestId);
       if (decision && saved) {
@@ -195,16 +241,16 @@ export class WorkOrderService {
       if (order.plan && action === 'start' && this.ctx.store.getPlan(order.plan.externalId)?.paused) {
         conflict('PLAN_PAUSED', 'Resume this plan before starting a new step.');
       }
-      if (action === 'start' && onlyKeys(raw, ['attemptId'])) {
-        if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
-        return;
-      }
       if (action !== 'retry' && !orderMemberMatches(order, live, current.owner, 'dev')) {
         conflict('ORDER_OWNER_CHANGED', 'The developer configuration changed.');
       }
       if (order.advisor && !orderMemberMatches(order, live, order.advisor, 'advisor') ||
           order.reviewers.some(p => !orderMemberMatches(order, live, p, 'review'))) {
         conflict('ORDER_REVIEWER_CHANGED', 'A reviewer configuration changed.');
+      }
+      if (action === 'start' && onlyKeys(raw, ['attemptId'])) {
+        if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
+        return;
       }
       if (action === 'retry-review') {
         if (!onlyKeys(raw, ['attemptId', 'handoffId']) || !validOrderId(raw.handoffId)) return invalid('Specify the withdrawn review handoff.');
@@ -213,7 +259,7 @@ export class WorkOrderService {
         const receipt = await this.receipt(live, id);
         const failed = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).find(r => r.delivery.id === previousId && r.canRedeliver);
         if (!failed || !current.submission) conflict('ORDER_REPLAY_UNSAFE', 'Only a known undelivered review request can be replaced.');
-        await this.ctx.gitManager.orderFiles(live, task, order.contract.baseSha, current.submission.headSha);
+        await this.ctx.gitManager.orderFiles(live, task, executionContract(order).baseSha, current.submission.headSha);
         await this.requestReview(live, order, failed.member);
         return;
       }
@@ -252,8 +298,9 @@ export class WorkOrderService {
     }
   }
 
-  private async dispatch(ws: WorkspaceConfig, order: OrderRecord) {
-    const { contract, current } = order;
+  private async dispatch(ws: WorkspaceConfig, order: OrderRecord, expectedHead?: string) {
+    const { current } = order;
+    const contract = executionContract(order);
     const { owner } = current;
     if (member(ws, owner.paneId, 'dev').adapterId !== owner.adapterId) conflict('ORDER_OWNER_CHANGED', 'The developer changed clients.');
     let sending = false;
@@ -292,6 +339,7 @@ export class WorkOrderService {
       const brief = [
         ...(order.plan ? ['Project goal: ' + order.plan.goal, 'Completed dependencies: ' + order.plan.dependsOn.join(', ')] : []),
         'Work order ' + contract.externalId + ' / ' + current.id,
+        'Approved input: ' + order.targetBranch + ' @ ' + contract.baseSha,
         'Acknowledge with 24h orders ack ' + contract.externalId + ' --attempt ' + current.id,
         contract.goal, 'Allowed files only: ' + contract.allowedPaths.join(', '),
         ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
@@ -309,6 +357,24 @@ export class WorkOrderService {
       const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
         kind: 'assign', toPaneId: owner.paneId, expectedRecipient: { role: 'dev', adapterId: owner.adapterId },
         respectDraftShield: true, waitForIdle: true, queueIfStopped: true, message: brief.join('\n'),
+      }, async prepared => {
+        // The target, selected client or checkout can change while setup commands run.
+        sending = false;
+        if (!prepared.worktreePath || !prepared.branchName) return conflict('ORDER_CHECKOUT_MISSING', 'Check the assigned worktree.');
+        await this.ctx.gitManager.assertCheckout(ws.repoPath, prepared.worktreePath, prepared.branchName);
+        const head = await this.ctx.gitManager.getHeadSha(prepared.worktreePath);
+        await this.assertBase(ws, contract.baseSha);
+        if (head !== (expectedHead ?? contract.baseSha)) conflict('ORDER_HEAD_CHANGED', 'Review the prepared checkout.');
+        const latest = this.ctx.store.getWorkspace(ws.id);
+        if (!latest || latest.defaultBranch !== order.targetBranch || !orderPolicyCurrent(order, latest, verificationPolicy(latest))) {
+          return conflict('ORDER_POLICY_CHANGED', 'The target or verification policy changed during preparation.');
+        }
+        if (!orderMemberMatches(order, latest, owner, 'dev')) conflict('ORDER_OWNER_CHANGED', 'The selected developer changed.');
+        if (order.advisor && !orderMemberMatches(order, latest, order.advisor, 'advisor') ||
+            order.reviewers.some(p => !orderMemberMatches(order, latest, p, 'review'))) {
+          conflict('ORDER_REVIEWER_CHANGED', 'An assigned reviewer changed during preparation.');
+        }
+        sending = true;
       });
       current.assignment = handoff.id;
       current.phase = 'assigned';
@@ -323,7 +389,8 @@ export class WorkOrderService {
 
 
   private async submit(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: OrderCompletion) {
-    const { current, contract } = order;
+    const { current } = order;
+    const contract = executionContract(order);
     if (!current.receivedAt) conflict('ORDER_NOT_RECEIVED', 'Acknowledge this attempt before submitting.');
     const previous = current.submission;
     if (previous) {
@@ -406,7 +473,8 @@ export class WorkOrderService {
   }
 
   private async requestReview(ws: WorkspaceConfig, order: OrderRecord, reviewer: OrderMember) {
-    const { current, contract } = order;
+    const { current } = order;
+    const contract = executionContract(order);
     const headSha = current.submission!.headSha;
     const synthesis = reviewer.paneId === order.advisor?.paneId;
     const live = this.ctx.store.getWorkspace(ws.id);
@@ -479,7 +547,7 @@ export class WorkOrderService {
         current.verification.id !== task.lastVerifyResult?.id || task.assignedPaneId !== current.owner.paneId) {
       conflict('ORDER_REVIEW_CLOSED', 'This candidate is not awaiting review.');
     }
-    await this.ctx.gitManager.orderFiles(ws, task, order.contract.baseSha, data.headSha);
+    await this.ctx.gitManager.orderFiles(ws, task, executionContract(order).baseSha, data.headSha);
     const { verdict, task: reviewed } = await this.ctx.orchestrator.recordLockedReview(ws, task, {
       clientRequestId, reviewerPaneId: reviewer.paneId, expectedReviewer: { role, adapterId: reviewer.adapterId },
       decision: data.decision, summary: data.summary, headSha: data.headSha, requireCurrentHead: true,
@@ -516,7 +584,7 @@ export class WorkOrderService {
     if ((moved || data.expectedHeadSha) && data.expectedHeadSha !== receipt.currentHeadSha) {
       conflict('ORDER_HEAD_CHANGED', 'Supply the exact currentHeadSha to authorize a new attempt on a changed candidate.');
     }
-    await this.assertBase(ws, order.contract.baseSha);
+    await this.assertBase(ws, executionContract(order).baseSha);
     if (task.worktreePath && task.branchName) {
       await this.ctx.gitManager.assertCheckout(ws.repoPath, task.worktreePath, task.branchName);
       if (receipt.currentHeadSha && await this.ctx.gitManager.getHeadSha(task.worktreePath) !== receipt.currentHeadSha) {
@@ -571,6 +639,6 @@ export class WorkOrderService {
     if (!updated) conflict('ORDER_CHANGED', 'Check the existing work first.');
     for (const alert of updated.alerts) this.ctx.wsHub.broadcastAlertUpdated(ws.id, alert);
     this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', updated.next);
-    await this.dispatch(ws, order);
+    await this.dispatch(ws, order, receipt.currentHeadSha);
   }
 }

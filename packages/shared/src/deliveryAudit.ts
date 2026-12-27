@@ -1,6 +1,6 @@
 /** Recorded events only. No inferred uptime, provider activity or unattended duration. */
 export type DeliveryFact = 'intake' | 'assignment_write' | 'received' | 'submission' | 'repair' |
-  'review_replacement' | 'no_progress' | 'manual_repair' | 'manual_archive' | 'merged';
+  'review_replacement' | 'no_progress' | 'manual_repair' | 'manual_archive' | 'base_confirmed' | 'merged';
 
 export interface MergeAuditProof {
   actor: 'human' | 'advisor';

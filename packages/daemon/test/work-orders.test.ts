@@ -247,14 +247,30 @@ describe('bounded external work orders', () => {
     expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
   });
 
-  it('keeps a partial terminal write unknown across recovery, even after the marker is checked', async () => {
+  it('does not let stale queue cleanup override an order after the final submit completed', async () => {
+    const f = await setup();
+    vi.spyOn(f.daemon.ptyManager, 'sendAutomatedMessage').mockImplementation(opts => {
+      opts.onWriteStart?.(true);
+      return { deliveryStatus: 'delivered', deliveredAt: new Date().toISOString() };
+    });
+    const receipt = (await f.intake()).data;
+    const id = receipt.delivery.id!;
+    expect(receipt.delivery.status).toBe('writing');
+    const complete = f.store.finishHandoffWrite(id)!;
+    expect(complete.deliveryStatus).toBe('delivered');
+    f.store.updateHandoff(id, { deliveryStatus: 'cancelled', deliveryError: 'Queue cleanup' });
+    expect(f.store.getHandoff(id)).toEqual(complete);
+    expect((await f.action('ack', { attemptId: receipt.attemptId }, f.first)).status).toBe(200);
+  });
+
+  it.each(['failed', 'cancelled'] as const)('keeps a partial write marked %s unknown across recovery, even after inspection', async status => {
     const f = await setup();
     const receipt = (await f.intake()).data;
     const id = receipt.delivery.id!;
     f.store.markHandoffWriting(id, true, true);
     f.store.updateHandoff(id, { deliveryStatus: 'delivered', deliveredAt: new Date().toISOString() });
     expect((await f.action('ack', { attemptId: receipt.attemptId }, f.first)).status).toBe(409);
-    const partial = f.store.updateHandoff(id, { deliveryStatus: 'failed', deliveryError: 'Enter interrupted' })!;
+    const partial = f.store.updateHandoff(id, { deliveryStatus: status, deliveryError: 'Enter interrupted' })!;
     expect(partial.deliveryStatus).toBe('unconfirmed');
     f.store.recoverInterruptedHandoffs();
     f.store.checkHandoff(f.ws.id, id, { expectedVersion: partial.deliveryVersion!, checked: true, taskId: receipt.taskId });
@@ -442,6 +458,127 @@ describe('bounded external work orders', () => {
   });
 });
 
+describe('reconfirming an untouched order after the target advances', () => {
+  async function hold(withControl = false) {
+    const f = await setup(false, withControl ? `
+      const title = require('node:fs').readFileSync('text.txt', 'utf8');
+      console.log('24H_METRIC incorrect ' + (title === 'fixed' ? 0 : 1));
+    ` : undefined);
+    const busy = f.store.createTask(f.ws.id, { title: 'Earlier work', status: 'active' })!;
+    const original = (await f.intake()).data;
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    const fromSha = f.order.baseSha;
+    const confirm = (toSha: string) => ({ attemptId: original.attemptId, requestId: 'confirm-one', fromSha, toSha,
+      reason: 'Reviewed the prior change', confirmHumanApproval: true });
+    return { ...f, original, fromSha, confirm };
+  }
+
+  it('requires the inspected target, rotates the start token once and reruns protected checks against the new base', async () => {
+    const f = await hold(true);
+    const first = commit(f.repo, 'prior release', 'notes.md');
+    const input = f.path + '/input';
+    expect((await f.call(input)).data).toMatchObject({ result: 'compatible', fromSha: f.fromSha, toSha: first, paths: ['notes.md'] });
+    const target = commit(f.repo, 'second release', 'notes.md');
+    expect((await f.action('confirm-base', f.confirm(first))).status).toBe(409);
+    const approval = f.confirm(target);
+    expect((await f.action('confirm-base', approval, f.first)).status).toBe(403);
+    expect((await f.action('confirm-base', { ...approval, confirmHumanApproval: false })).status).toBe(400);
+    const results = await Promise.all(Array.from({ length: 4 }, () => f.action('confirm-base', approval)));
+    expect(results.every(r => r.status === 200)).toBe(true);
+    expect(new Set(results.map(r => r.data.attemptId)).size).toBe(1);
+    const fresh = (await f.intake()).data;
+    expect(fresh).toMatchObject({ taskId: f.original.taskId, baseSha: target, actions: ['start'], status: 'waiting',
+      attempt: 1, history: [], baseChanges: [{ fromSha: f.fromSha, toSha: target, nextAttemptId: fresh.attemptId }] });
+    expect(fresh.attemptId).not.toBe(f.original.attemptId);
+    expect(f.store.getOrder(f.order.externalId)?.contract).toEqual(f.order);
+    expect((await f.intake({ ...f.order, baseSha: target })).status).toBe(409);
+    expect((await f.action('confirm-base', { ...approval, reason: 'another reason' })).status).toBe(409);
+    expect((await f.action('start', { attemptId: f.original.attemptId })).status).toBe(409);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+    expect(f.store.getTask(fresh.taskId)?.worktreePath).toBeUndefined();
+    const { attemptId } = fresh;
+    // Simulate the write at the PTY boundary. A stopped queue plus a manually
+    // changed database row would be cancelled at merge, unlike a finished write.
+    vi.spyOn(f.daemon.ptyManager, 'sendAutomatedMessage').mockImplementation(opts => {
+      opts.onWriteStart?.(false);
+      const done = { deliveryStatus: 'delivered' as const, deliveredAt: new Date().toISOString() };
+      opts.onUpdate(done);
+      return done;
+    });
+    const started = (await f.action('start', { attemptId })).data;
+    expect(started.measurements[0]).toMatchObject({ baseSha: target, baseline: 1 });
+    expect((await f.action('confirm-base', approval)).data.delivery.id).toBe(started.delivery.id);
+    expect((await f.call(input)).status).toBe(409);
+    expect((await f.action('ack', { attemptId }, f.first)).status).toBe(200);
+    const checkout = f.store.getTask(started.taskId)!.worktreePath!;
+    expect(git(checkout, 'rev-parse', 'HEAD')).toBe(target);
+    const headSha = commit(checkout, 'fixed');
+    const submitted = (await f.action('submit', { attemptId, headSha, summary: 'Fixed', risks: [] }, f.first)).data;
+    expect(submitted.reviewers[0]!.delivery.status).toBe('delivered');
+    const vote = { attemptId, headSha, summary: 'Verified', decision: 'approved' };
+    expect((await f.action('review', vote, f.reviewer)).data.accepted).toBe(true);
+    const merge = { strategy: 'ff-only', confirmHumanApproval: true, expectedHeadSha: headSha,
+      expectedTargetBranch: 'main', expectedTargetSha: target };
+    expect((await f.call(API_ROUTES.taskMerge(f.ws.id, fresh.taskId), merge)).status).toBe(200);
+    expect(await f.show()).toMatchObject({ merged: true, accepted: true, baseSha: target, mergeReceipt: { targetBefore: target } });
+    expect(f.store.deliveryAudit(f.ws.id, 24)).toMatchObject({ matched: 1, counts: { intake: 1, base_confirmed: 1, merged: 1 } });
+    const source = join(f.daemon.dataDir, 'input.json'), prior = join(f.daemon.dataDir, 'before.json');
+    writeFileSync(source, JSON.stringify(f.order));
+    writeFileSync(prior, JSON.stringify(f.original));
+    const final = await f.show();
+    const check = (receipt: OrderReceipt, ...args: string[]) => spawnSync(process.execPath, [
+      join(import.meta.dirname, '../../../examples/studio/check-receipt.mjs'), source, f.ws.id, prior, ...args,
+    ], { input: JSON.stringify(receipt), encoding: 'utf8' });
+    expect(check(final).status).toBe(1);
+    expect(check(final, '--confirmed-base', first).status).toBe(1);
+    const verified = check(final, '--confirmed-base', target);
+    expect(verified.status, verified.stdout || verified.stderr).toBe(0);
+    expect(check({ ...final, baseChanges: [] }, '--confirmed-base', target).status).toBe(1);
+    expect(f.store.listTasks(f.ws.id).filter(t => t.sourceRef === f.order.externalId)).toHaveLength(1);
+  });
+
+  it.each([['text.txt', 'scope_changed'], ['measure.cjs', 'tests_changed']])(
+    'refuses to change an input when %s was touched', async (path, result) => {
+      const f = await hold(true);
+      const target = commit(f.repo, 'changed', path);
+      expect((await f.call(f.path + '/input')).data).toMatchObject({ result, paths: [path] });
+      expect((await f.action('confirm-base', f.confirm(target))).status).toBe(409);
+      expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+      expect((await f.show()).baseSha).toBe(f.fromSha);
+    });
+
+  it('blocks divergent history and a changed recipient before any dispatch', async () => {
+    const f = await hold();
+    git(f.repo, 'checkout', '--orphan', 'new-main');
+    const target = commit(f.repo, 'unrelated');
+    git(f.repo, 'branch', '-f', 'main', target);
+    expect((await f.call(f.path + '/input')).data).toMatchObject({ result: 'diverged' });
+    expect((await f.action('confirm-base', f.confirm(target))).status).toBe(409);
+    git(f.repo, 'branch', '-f', 'main', f.fromSha);
+    f.store.updatePane(f.ws.id, f.first, { model: 'different model' });
+    expect((await f.action('start', { attemptId: f.original.attemptId })).status).toBe(409);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+  });
+
+  it.each(['target', 'owner', 'reviewer', 'checkout'])('catches a changed %s during checkout preparation', async change => {
+    const f = await setup();
+    const gitManager = f.daemon.gitManager;
+    const prepare = gitManager.ensureTaskWorktree.bind(gitManager);
+    vi.spyOn(gitManager, 'ensureTaskWorktree').mockImplementationOnce(async (...args) => {
+      const ready = await prepare(...args);
+      if (change === 'target') commit(f.repo, 'advanced', 'notes.md');
+      else if (change === 'checkout') commit(ready.worktreePath, 'unreviewed commit');
+      else f.store.updatePane(f.ws.id, change === 'owner' ? f.first : f.reviewer, { model: 'changed during preparation' });
+      return ready;
+    });
+    const result = (await f.intake()).data;
+    expect(result).toMatchObject({ status: 'blocked', actions: [], delivery: { status: 'not_sent' } });
+    expect(result.pendingBaseSha).toBeUndefined();
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+    expect((await f.call(f.path + '/input')).status).toBe(409);
+  });
+});
+
 async function setupPlan(autoAdvanceOnMerge = false) {
   const f = await setup();
   const { schema: _, executor, baseSha, ...item } = f.order;
@@ -548,6 +685,19 @@ describe('work plan intake and advancement', () => {
     for (const bad of ['kind=orders&before=studio.plan', 'kind=plans&q=a&q=b', 'kind=other', 'kind=plans&q=' + 'a'.repeat(161)]) {
       expect((await read(bad)).status).toBe(400);
     }
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+  });
+
+  it('does not replace the recorded predecessor of a waiting plan step', async () => {
+    const f = await setupPlan();
+    const busy = f.store.createTask(f.ws.id, { title: 'Prior task', status: 'active' })!;
+    await f.call(f.collection, f.plan);
+    const queued = await f.show();
+    const target = commit(f.repo, 'advanced', 'notes.md');
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    expect((await f.show()).pendingBaseSha).toBeUndefined();
+    expect((await f.action('confirm-base', { attemptId: queued.attemptId, requestId: 'request', fromSha: f.order.baseSha,
+      toSha: target, reason: 'Do not override a plan', confirmHumanApproval: true })).status).toBe(409);
     expect(f.store.countHandoffs(f.ws.id)).toBe(0);
   });
 

@@ -1,10 +1,10 @@
 import {
-  getTaskUserFeedback, isUserFeedbackResolutionCoveringHead, localMergeReceipt, RECEIPT_SCHEMA,
-  type OrderReceipt, type OrderStatus, type WorkspaceConfig,
+  fullOrderSha, getTaskUserFeedback, isUserFeedbackResolutionCoveringHead, localMergeReceipt, RECEIPT_SCHEMA,
+  type OrderReceipt, type OrderStatus, type Task, type WorkspaceConfig,
 } from '@24hours/shared';
 import { verificationPolicy, type GitManager } from '../gitManager.js';
 import type { DaemonStore } from '../store.js';
-import type { OrderRecord } from '../store/domains/orders.js';
+import { executionContract, type OrderRecord } from '../store/domains/orders.js';
 import { measurementsPassed } from './measurements.js';
 import { orderBlockers, orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes } from './evidence.js';
 
@@ -43,12 +43,29 @@ function classify(
   return ['blocked', 'resolve_blocker'];
 }
 
+function awaitingInput(order: OrderRecord) {
+  const current = order.current;
+  return current.phase === 'waiting' || (current.phase === 'blocked' && current.reason === 'ORDER_BASE_CHANGED');
+}
+
+/** An input can only be reconsidered before the very first assignment has any side effects. */
+export function unstartedOrder(store: DaemonStore, order: OrderRecord, task: Task | undefined): boolean {
+  const { current } = order;
+  return !!task && task.workspaceId === order.workspaceId && task.id === order.taskId && !task.archived &&
+    task.status === 'inbox' && !task.assignedPaneId && !task.branchName && !task.worktreePath && !task.mergedSha &&
+    !task.verifiedSha && !task.reviewedSha && !order.plan && !order.baseline && !order.history.length &&
+    awaitingInput(order) && !current.assignment && !current.receivedAt && !current.submission && !current.verification &&
+    !Object.keys(current.requests).length && store.countHandoffs(order.workspaceId, { taskId: task.id }) === 0;
+}
+
 /** Read evidence from the persisted attempt and the live repository.
  * Snapshot races are retried once, never answered with a stale pass. */
 export async function readOrderReceipt(
   store: DaemonStore, git: GitManager, workspace: WorkspaceConfig, record: OrderRecord, retry = true,
 ): Promise<OrderReceipt> {
-  const { current, contract, taskId, workspaceId, targetBranch } = record;
+  const { current, taskId, workspaceId, targetBranch } = record;
+  const contract = executionContract(record);
+  let observedTarget: string | undefined;
   const task = store.getTask(taskId);
   const delivery = orderTransport(store, record, current.owner, current.assignment);
   const reviewers = orderVotes(store, record, task);
@@ -70,10 +87,10 @@ export async function readOrderReceipt(
     if (record.advisor && !orderMemberMatches(record, workspace, record.advisor, 'advisor') ||
         record.reviewers.some(m => !orderMemberMatches(record, workspace, m, 'review'))) blockers.add('ORDER_REVIEWER_CHANGED');
     if (!orderPolicyCurrent(record, workspace, verificationPolicy(workspace))) blockers.add('ORDER_POLICY_CHANGED');
-    if (current.phase === 'waiting') {
+    if (awaitingInput(record)) {
       try {
-        if (targetBranch !== workspace.defaultBranch ||
-            await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch) !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
+        observedTarget = await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch);
+        if (targetBranch !== workspace.defaultBranch || observedTarget !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
       } catch { blockers.add('ORDER_GIT_UNKNOWN'); }
       if (record.plan && store.getPlan(record.plan.externalId)?.paused) blockers.add('PLAN_PAUSED');
       if (store.orderLaneOccupied(workspace.id, task.id)) blockers.add('LANE_BUSY');
@@ -166,7 +183,11 @@ export async function readOrderReceipt(
       }
     }
   }
+  const pendingBaseSha = blockers.size === 1 && blockers.has('ORDER_BASE_CHANGED') &&
+    fullOrderSha(observedTarget) && observedTarget !== contract.baseSha && targetBranch === workspace.defaultBranch &&
+    unstartedOrder(store, record, latestTask) ? observedTarget : undefined;
   return {
+    pendingBaseSha, baseChanges: record.baseChanges,
     schema: RECEIPT_SCHEMA, revision: record.revision, observedAt: new Date().toISOString(), actions,
     humanActions, decisions: record.decisions,
     externalId: contract.externalId, plan: record.plan, taskId, taskNumber: record.taskNumber, workspaceId,

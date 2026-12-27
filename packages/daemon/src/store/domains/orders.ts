@@ -48,6 +48,13 @@ export interface OrderRecord {
   current: OrderAttempt;
   history: OrderReceipt['history'];
   decisions?: OrderReceipt['decisions'];
+  baseChanges?: OrderReceipt['baseChanges'];
+}
+
+/** Keep the normalized intake untouched for conflict detection and repeated imports. */
+export function executionContract(record: OrderRecord): WorkOrder {
+  const latest = record.baseChanges?.at(-1);
+  return latest ? { ...record.contract, baseSha: latest.toSha } : record.contract;
 }
 
 export type OrderSeed = Omit<OrderRecord, 'revision' | 'taskId' | 'taskNumber' | 'history'>;
