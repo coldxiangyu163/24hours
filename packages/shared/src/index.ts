@@ -18,3 +18,4 @@ export * from './attention.js';
 export * from './orders.js';
 export * from './workPlans.js';
 export * from './resources.js';
+export * from './delivery.js';

@@ -72,9 +72,7 @@ export class WorkOrderService {
   }
 
   private available(ws: WorkspaceConfig, order: OrderRecord): boolean {
-    return !this.ctx.store.listTasks(ws.id).some(t => t.id !== order.taskId &&
-      !t.archived && (t.status === 'active' || t.status === 'review' || t.status === 'ready')) &&
-      !this.ctx.store.listOrders(ws.id).some(r => r.taskId !== order.taskId && ['dispatching', 'baseline'].includes(r.current.phase));
+    return !this.ctx.store.orderLaneOccupied(ws.id, order.taskId);
   }
 
   async assertBase(ws: WorkspaceConfig, baseSha: string) {

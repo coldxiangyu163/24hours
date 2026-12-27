@@ -17,6 +17,7 @@ export const SHELL_ZH_CN: Record<keyof typeof SHELL_EN, string> = {
   'locale.current': '当前语言：{language}',
 
   // Primary navigation
+  'nav.delivery': '交付概览',
   'nav.panes': '实时终端',
   'nav.board': '任务看板',
   'nav.patrols': '24h 巡检',

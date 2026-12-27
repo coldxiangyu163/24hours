@@ -64,6 +64,7 @@ const PanesView = deferredView(async () => (await import('./components/panes/Pan
 const TeamDraftModal = deferredView(async () => (await import('./components/layout/TeamDraftModal')).TeamDraftModal);
 const AddMachineModal = deferredView(async () => (await import('./components/layout/AddMachineModal')).AddMachineModal);
 const SettingsView = deferredView<SettingsViewProps>(async () => (await import('./components/settings/SettingsView')).SettingsView);
+const DeliveryHome = deferredView(async () => (await import('./components/delivery/DeliveryHome')).DeliveryHome);
 const BoardView = deferredView(async () => (await import('./components/board/BoardView')).BoardView);
 const NewTaskModal = deferredView(async () => (await import('./components/board/NewTaskModal')).NewTaskModal);
 const PatrolModal = deferredView(async () => (await import('./components/patrols/PatrolModal')).PatrolModal);
@@ -74,7 +75,7 @@ const PatrolsView = deferredView(async () => (await import('./components/patrols
 
 export const XTERM_PLUGINS_READY = true;
 
-const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'patrols', 'settings']);
+const VALID_VIEWS: ReadonlySet<string> = new Set(['panes', 'board', 'delivery', 'patrols', 'settings']);
 
 const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTabId, TranslationKey> = {
   general: 'settings.tab.general',
@@ -780,6 +781,10 @@ function Workbench() {
               <WorkspaceLanding />
             ) : (
               <>
+                {activeView === 'delivery' && activeWorkspace && (
+                  <DeliveryHome key={JSON.stringify([machine, daemonUrl, activeWorkspace.id])}
+                    workspace={activeWorkspace} onOpenDigest={openDigest} onOpenInbox={openInbox} />
+                )}
                 {activeView === 'board' && (
                   <BoardView newTaskModalOpen={newTaskModalOpen} onNewTask={openNewTask} onOpenDigest={openDigest} />
                 )}

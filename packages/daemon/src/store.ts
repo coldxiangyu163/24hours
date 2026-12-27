@@ -931,7 +931,21 @@ export class DaemonStore {
   }
 
   getPlan(id: string) { return orders.findPlan(this.ctx, id); }
-  listPlans(workspaceId: string) { return orders.listPlans(this.ctx, workspaceId); }
+  listPlans(workspaceId: string, limit?: number) { return orders.listPlans(this.ctx, workspaceId, limit); }
+  openOrderIds(workspaceId: string, limit: number) {
+    return this.stmt(`SELECT o.external_id FROM work_orders o JOIN tasks t ON t.id = o.task_id
+      WHERE o.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
+      ORDER BY CASE WHEN t.status = 'inbox' THEN 1 ELSE 0 END, t.updated_at DESC, o.rowid DESC LIMIT ?`)
+      .all(workspaceId, limit).map(row => String(row.external_id));
+  }
+
+  orderLaneOccupied(workspaceId: string, taskId: string) {
+    return !!this.stmt(`SELECT 1 FROM tasks WHERE workspace_id = ? AND id <> ?
+      AND archived = 0 AND status IN ('active', 'review', 'ready') LIMIT 1`).get(workspaceId, taskId) ||
+      !!this.stmt(`SELECT 1 FROM work_orders o JOIN tasks t ON t.id = o.task_id WHERE o.workspace_id = ?
+        AND o.task_id <> ? AND t.archived = 0 AND t.status = 'inbox'
+        AND json_extract(o.record_json, '$.current.phase') IN ('dispatching', 'baseline') LIMIT 1`).get(workspaceId, taskId);
+  }
   reservePlan(record: orders.PlanRecord) { return orders.reservePlan(this.ctx, record); }
   planReservation(id: string) { return orders.planReservation(this.ctx, id); }
   setPlanPaused(id: string, paused: boolean) {

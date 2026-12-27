@@ -1,6 +1,11 @@
 import {
   API_ROUTES,
   type OrderReceipt,
+  type DeliveryOverview,
+  type PlanReceipt,
+  type ResourceReport,
+  type ResourceProfile,
+  type ResourceUpdate,
   type OrderRetry,
   MAX_ATTACHMENT_UPLOAD_BYTES,
   isPatrolDryRunResponse,
@@ -714,6 +719,33 @@ export class DaemonApiClient {
 
   syncExternalPrStatus(workspaceId: string, taskId: string): Promise<SyncExternalPrStatusResponse> {
     return this.request<SyncExternalPrStatusResponse>(API_ROUTES.taskExternalPrSync(workspaceId, taskId), { method: 'POST' });
+  }
+
+  getDelivery(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryOverview> {
+    return this.request(API_ROUTES.delivery(workspaceId) + '?hours=' + hours, { cache: 'no-store', signal });
+  }
+
+  getPlan(workspaceId: string, id: string): Promise<PlanReceipt> {
+    return this.request(API_ROUTES.plan(workspaceId, id), { cache: 'no-store' });
+  }
+
+  managePlan(workspaceId: string, id: string, request: { action: 'advance'; stepId: string; baseSha: string } |
+    { action: 'pause' | 'resume' }): Promise<PlanReceipt> {
+    const { action, ...data } = request;
+    return this.request(API_ROUTES.plan(workspaceId, id) + '/' + action, { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  getResources(workspaceId: string, skills: string[] = [], channel?: string, signal?: AbortSignal): Promise<ResourceReport> {
+    const query = new URLSearchParams();
+    for (const skill of skills) query.append('skill', skill);
+    if (channel) query.set('channel', channel);
+    return this.request(API_ROUTES.resources(workspaceId) + '?' + query, { cache: 'no-store', signal });
+  }
+
+  editResource(workspaceId: string, id: string, patch: ResourceUpdate): Promise<{
+    workspaceId: string; paneId: string; profile: ResourceProfile;
+  }> {
+    return this.request(API_ROUTES.resource(workspaceId, id), { method: 'PATCH', body: JSON.stringify(patch) });
   }
 
   getOrder(workspaceId: string, externalId: string, signal?: AbortSignal): Promise<OrderReceipt> {

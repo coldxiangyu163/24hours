@@ -69,7 +69,7 @@ export async function readOrderReceipt(
         if (targetBranch !== workspace.defaultBranch ||
             await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch) !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
       } catch { blockers.add('ORDER_GIT_UNKNOWN'); }
-      if (store.listTasks(workspace.id).some(t => t.id !== task.id && ['active', 'review', 'ready'].includes(t.status))) blockers.add('LANE_BUSY');
+      if (store.orderLaneOccupied(workspace.id, task.id)) blockers.add('LANE_BUSY');
     }
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
     if (current.phase === 'baseline' && !store.runningOrderChecks.has(current.id)) blockers.add('BASELINE_UNCONFIRMED');

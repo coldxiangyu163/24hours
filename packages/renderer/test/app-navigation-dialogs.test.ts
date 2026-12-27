@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryOverview, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -176,6 +176,50 @@ describe('app navigation dialogs on mobile', () => {
     expect(navigate).toHaveBeenCalledWith({ workspaceId: 'Beta', taskId: 'b', attentionKind: 'requirement' });
     expect(dialogs()).toEqual([]);
     expect(read.mock.calls.at(-1)![0].aborted).toBe(true);
+  });
+
+  it('opens delivery from mobile navigation and drops late responses from the previous workspace', async () => {
+    const workspace = (id: string): WorkspaceConfig => ({
+      id, name: id, repoPath: '/' + id, defaultBranch: 'main', worktreeEnabled: true, autoStartPanes: false,
+      maxReviewRounds: 2, draftWaitMs: 1000, stallTimeoutMs: 60000, verifyCommands: [], panes: [], patrols: [],
+      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+    });
+    const first = workspace('Alpha'), second = workspace('Beta');
+    const response = (id: string, hours: 24 | 168): DeliveryOverview => ({
+      workspaceId: id, observedAt: '2026-01-01T00:00:00Z', sinceHours: hours,
+      resources: { workspaceId: id, observedAt: '2026-01-01T00:00:00Z', skills: [], members: [], recommended: {} },
+      plans: [], plansTruncated: false, orders: [], ordersTruncated: false,
+      digest: {
+        mergedCount: 1, mergedTasks: [{ id: 'merged', title: 'Result for ' + id, mergedAt: '2026-01-01T00:00:00Z' }],
+        reviews: { approvedCount: 0, escalatedCount: 0, reworkRounds: 0, affectedTaskCount: 0, changesRequestedCount: 0, reviewFeedbackHandoffCount: 0 },
+        patrols: { totalRuns: 0, quietRuns: 0, dedupedRuns: 0, skippedRuns: 0, zeroTokenSkippedRuns: 0, wakeCount: 0, quietRatePct: null },
+      },
+    });
+    let release!: (overview: DeliveryOverview) => void;
+    const read = vi.spyOn(apiClient, 'getDelivery').mockImplementation((id, hours) => id === first.id
+      ? new Promise(resolve => { release = resolve; }) : Promise.resolve(response(id, hours)));
+    await act(async () => {
+      useAppStore.setState({ workspaces: [first, second], activeWorkspace: first, activeWorkspaceId: first.id,
+        loadingWorkspaces: false, tasks: [], panes: [], handoffs: [] });
+    });
+    act(() => item('mobile-nav-toggle').click());
+    act(() => item('nav-delivery').click());
+    await act(async () => { await import('../src/components/delivery/DeliveryHome'); });
+    expect(useAppStore.getState().activeView).toBe('delivery');
+    expect(item('nav-delivery').getAttribute('aria-current')).toBe('page');
+    expect(item('delivery-home')).toBeTruthy();
+    const signal = read.mock.calls[0]![2]!;
+    await act(async () => useAppStore.setState({ activeWorkspace: second, activeWorkspaceId: second.id }));
+    expect(signal.aborted).toBe(true);
+    await act(async () => release(response(first.id, 24)));
+    expect(item('delivery-home').textContent).toContain('Result for Beta');
+    expect(item('delivery-home').textContent).not.toContain('Result for Alpha');
+    await act(async () => item('delivery-hours-168').click());
+    expect(read).toHaveBeenLastCalledWith(second.id, 168, expect.anything());
+    read.mockResolvedValueOnce(response(first.id, 168));
+    await act(async () => item('delivery-refresh').click());
+    expect(item('delivery-home').querySelector('[role="alert"]')).toBeTruthy();
+    expect(item('delivery-home').textContent).not.toContain('Result for Alpha');
   });
 
   it('keeps the workspace dialog in place when Ctrl+K is pressed inside it', () => {

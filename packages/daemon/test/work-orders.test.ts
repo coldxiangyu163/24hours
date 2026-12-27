@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type OrderReceipt, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryOverview, type OrderReceipt, type ResourceReport, type WorkOrder } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -153,7 +153,14 @@ describe('bounded external work orders', () => {
     expect(passed).toMatchObject({ status: 'accepted', accepted: true, merged: false, blockers: [] });
     expect((await f.action('review', vote, secondReviewer)).data.acceptedAt).toBe(passed.acceptedAt);
     expect((await f.action('review', { ...vote, decision: 'changes_requested' }, secondReviewer)).status).toBe(409);
+    const readDelivery = async () => (await f.call<DeliveryOverview>(API_ROUTES.delivery(f.ws.id))).data;
+    const home = await readDelivery();
+    expect(home.orders).toMatchObject([{ externalId: f.order.externalId, status: 'accepted', accepted: true,
+      candidateSha: headSha, checks: 1, passed: 1, reviews: 2, approved: 2, risks: 1 }]);
+    expect(home.digest.mergedCount).toBe(0);
+    expect(JSON.stringify(home)).not.toContain('git grep');
     const advanced = commit(checkout, 'fixed version two');
+    expect((await readDelivery()).orders).toMatchObject([{ accepted: false, status: 'blocked', passed: 0 }]);
     expect(await f.show()).toMatchObject({ status: 'blocked', currentHeadSha: advanced, accepted: false, acceptance: [{ outcome: 'unknown' }] });
     const result = await f.call(API_ROUTES.task(f.ws.id, next.taskId) + '/merge', {
       strategy: 'ff-only', expectedHeadSha: advanced, expectedTargetBranch: 'main', expectedTargetSha: f.order.baseSha, confirmHumanApproval: true,
@@ -200,6 +207,9 @@ describe('bounded external work orders', () => {
     expect(result.status).toBe(200);
     expect(git(f.repo, 'rev-parse', 'HEAD')).toBe(headSha);
     const merged = (await f.intake()).data;
+    const home = (await f.call<DeliveryOverview>(API_ROUTES.delivery(f.ws.id) + '?hours=168')).data;
+    expect(home).toMatchObject({ sinceHours: 168, orders: [], digest: { mergedCount: 1, mergedTasks: [{ mergedSha: headSha }] } });
+    expect((await f.call(API_ROUTES.delivery(f.ws.id) + '?hours=any')).status).toBe(400);
     expect(merged).toMatchObject({
       status: 'merged', accepted: true, merged: true, candidateSha: headSha, mergeReceipt: { headSha, pushed: false },
       history: [{ outcome: 'ORDER_SCOPE' }, { outcome: 'ORDER_CHANGES_REQUESTED', reviewers: [{ summary: 'Missing edge case' }] }],

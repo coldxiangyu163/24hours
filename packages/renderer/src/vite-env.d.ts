@@ -6,7 +6,7 @@ import type {
   TaskAttachment,
 } from '@24hours/shared';
 
-export type NavViewId = 'panes' | 'board' | 'patrols' | 'settings';
+export type NavViewId = 'panes' | 'delivery' | 'board' | 'patrols' | 'settings';
 
 export interface DaemonTargetConfig {
   mode: 'local' | 'remote';

@@ -121,9 +121,9 @@ export function findPlan(ctx: StoreContext, id: string) {
   return decodePlan(ctx.stmt('SELECT record_json, paused FROM work_plans WHERE external_id = ?').get(id));
 }
 
-export function listPlans(ctx: StoreContext, workspaceId: string) {
-  return ctx.stmt('SELECT record_json, paused FROM work_plans WHERE workspace_id = ? ORDER BY rowid DESC')
-    .all(workspaceId).map(row => decodePlan(row)!);
+export function listPlans(ctx: StoreContext, workspaceId: string, limit = -1) {
+  return ctx.stmt('SELECT record_json, paused FROM work_plans WHERE workspace_id = ? ORDER BY rowid DESC LIMIT ?')
+    .all(workspaceId, limit).map(row => decodePlan(row)!);
 }
 
 export function matchPlan(previous: PlanRecord, workspaceId: string, contract: WorkPlan) {

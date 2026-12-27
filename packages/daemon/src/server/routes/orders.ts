@@ -1,5 +1,6 @@
 import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
+import { deliveryOverview } from '../../orders/overview.js';
 import { editResource, resourceReport } from '../../orders/resources.js';
 import { WorkPlanService } from '../../orders/plans.js';
 import { WorkOrderService } from '../../orders/service.js';
@@ -8,6 +9,12 @@ import { readJsonBody, sendJson } from '../webUiAuth.js';
 
 export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, request: WorkspaceRouteContext) {
   const { req, res, parts, method, workspace, noStoreHeaders } = request;
+  if (parts[3] === 'delivery' && method === 'GET' && parts.length === 4) {
+    const hours = request.url.searchParams.get('hours') ?? '24';
+    if (hours !== '24' && hours !== '168') throw new DaemonHttpError(400, 'INVALID_WINDOW', 'Choose 24 or 168 hours.');
+    sendJson(res, 200, await deliveryOverview(ctx, workspace, hours === '24' ? 24 : 168), noStoreHeaders);
+    return true;
+  }
   if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources') return false;
   const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
   if (parts[3] === 'resources') {

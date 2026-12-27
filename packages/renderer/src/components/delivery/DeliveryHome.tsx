@@ -1,0 +1,268 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
+  Inbox, Kanban, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
+} from 'lucide-react';
+import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
+import { apiClient } from '../../api/client';
+import { useI18n, type TranslationKey } from '../../i18n';
+import { useAppStore } from '../../store/appStore';
+import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
+import { formatRelativeTime } from '../../utils/format';
+import { orderNext } from '../board/OrderPanel';
+import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
+import { TeamPanel } from './TeamPanel';
+import { PlanPanel } from './PlanPanel';
+import { useDelivery } from './useDelivery';
+import { amber, button, green, heading, outline, panel, row, small, soft } from './styles';
+
+const labels = {
+  blocked: 'shell.paneStatus.blocked', waiting_input: 'order.home.input', requirement: 'order.home.requirement',
+  delivery: 'order.home.delivery', merge_ready: 'order.home.merge', escalated: 'order.home.escalated', unseen_done: 'order.home.notifications',
+} satisfies Record<AttentionTargetKind, TranslationKey>;
+
+function Rows({ children, limit = 5 }: { children: ReactNode[]; limit?: number }) {
+  const { t } = useI18n();
+  const [all, setAll] = useState(false);
+  return <>
+    <div className="divide-y divide-[var(--border-subtle)]">{all ? children : children.slice(0, limit)}</div>
+    {children.length > limit && <button type="button" className={soft + ' mx-2 mb-2'} aria-expanded={all} onClick={() => setAll(!all)}>
+      {all ? t('order.home.collapse') : t('order.home.showMore', { n: children.length - limit })}
+    </button>}
+  </>;
+}
+
+function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
+  const { t } = useI18n();
+  const issue = ['unknown', 'rework', 'blocked'].includes(order.status);
+  const Icon = order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
+  return <button type="button" className={row} onClick={open} data-testid={'delivery-order-' + order.taskId}>
+    <Icon aria-hidden className={'mt-0.5 size-4 shrink-0 self-start ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')} />
+    <span className="min-w-0 flex-1 space-y-1.5">
+      <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="min-w-0 text-[0.8125rem] font-medium text-[var(--text-primary)]">{order.goal}</span>
+        <span className={'text-[0.6875rem] font-medium ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')}>
+          {t(`order.status.${order.status}`)}
+        </span>
+      </span>
+      <span className="line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+        {order.accepted && order.summary ? order.summary : orderNext(t, order)}
+      </span>
+      <span className={'flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ' + small}>
+        <span>#{order.taskNumber} · {order.owner.name}</span>
+        {order.candidateSha && <code title={order.candidateSha}>{order.candidateSha.slice(0, 8)}</code>}
+        <span>{t('order.home.passed', { passed: order.passed, total: order.checks })}</span>
+        <span>{t('order.home.reviewed', { passed: order.approved, total: order.reviews })}</span>
+        {order.risks > 0 && <span className={amber}>{t('order.home.risks', { n: order.risks })}</span>}
+      </span>
+    </span>
+    <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+  </button>;
+}
+
+interface Props { workspace: WorkspaceConfig; onOpenDigest: () => void; onOpenInbox: () => void }
+
+export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
+  const { locale, t } = useI18n();
+  const [hours, setHours] = useState<24 | 168>(24);
+  const { data, refresh, busy, error } = useDelivery(workspace.id, hours);
+  const tasks = useAppStore(s => s.tasks);
+  const panes = useAppStore(s => s.panes);
+  const multiple = useAppStore(s => s.workspaces.length > 1);
+  const handoffs = useAppStore(s => s.outstandingDeliveries ?? s.handoffs);
+  const unseenCompletedPaneIds = useAppStore(s => s.unseenCompletedPaneIds);
+  const setView = useAppStore(s => s.setActiveView);
+  const jumpToPane = useAppStore(s => s.jumpToPane);
+  const [selection, setSelection] = useState<{ task: Task; feedback?: boolean }>();
+  const [opening, setOpening] = useState<string>();
+  const [missing, setMissing] = useState(false);
+  const request = useRef(0);
+  const selected = selection && (tasks.find(task => task.id === selection.task.id) ?? selection.task);
+  const attention = useMemo(() => {
+    const managed = new Set(tasks.filter(orderId).map(t => t.id));
+    const seen = new Set<string>();
+    return buildAttentionQueue({ workspacePanes: workspace.panes, tasks, panes, handoffs, unseenCompletedPaneIds })
+      .filter(item => {
+        if ('paneId' in item) return true;
+        if (managed.has(item.taskId) || seen.has(item.taskId)) return false;
+        seen.add(item.taskId);
+        return true;
+      });
+  }, [workspace.panes, tasks, panes, handoffs, unseenCompletedPaneIds]);
+  useEffect(() => () => { request.current++; }, []);
+  const openTask = async (taskId: string, feedback = false) => {
+    const run = ++request.current;
+    const valid = () => run === request.current && workspace.id === useAppStore.getState().activeWorkspaceId;
+    setMissing(false);
+    setOpening(taskId);
+    try {
+      const task = tasks.find(task => task.id === taskId) ?? (await apiClient.getTaskDetail(workspace.id, taskId)).task;
+      if (task.id !== taskId || task.workspaceId !== workspace.id) throw new Error('TASK_CHANGED');
+      if (valid()) setSelection({ task, feedback });
+    } catch { if (valid()) setMissing(true); }
+    finally { if (valid()) setOpening(undefined); }
+  };
+  const issues = data?.orders.filter(o => ['blocked', 'unknown', 'rework'].includes(o.status)) ?? [];
+  const accepted = data?.orders.filter(o => o.accepted) ?? [];
+  const active = data?.orders.filter(o => !issues.includes(o) && !accepted.includes(o)) ?? [];
+  const others = tasks.filter(task => !orderId(task) && !task.archived && (task.status === 'active' || task.status === 'review') &&
+    !attention.some(i => 'taskId' in i && i.taskId === task.id));
+  const showOrder = (order: DeliveryItem) => <OrderRow key={order.taskId} order={order} open={() => void openTask(order.taskId)} />;
+  const decisions = [
+    ...issues.map(showOrder),
+    ...attention.map(item => {
+      const target = 'paneId' in item ? item.paneId : item.taskId;
+      return <button type="button" className={row} key={item.kind + target} data-testid={'delivery-attention-' + target}
+        onClick={() => 'paneId' in item ? jumpToPane(item.paneId) : void openTask(item.taskId, item.kind === 'requirement')}>
+        <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+        <span className="flex min-w-0 flex-1 flex-col gap-x-2 gap-y-1 @[26rem]:flex-row @[26rem]:items-baseline @[26rem]:justify-between">
+          <span className="min-w-0 text-[0.8125rem] font-medium">{item.label}</span>
+          <span className={'shrink-0 ' + small}>{t(labels[item.kind])}</span>
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+      </button>;
+    }),
+  ];
+  const work = [...active.map(showOrder), ...others.map(task =>
+    <button type="button" key={task.id} className={row} onClick={() => void openTask(task.id)}>
+      <GitPullRequest aria-hidden className="size-4 shrink-0 text-[var(--accent-fg)]" />
+      <span className="flex min-w-0 flex-1 flex-col gap-x-2 gap-y-1 @[26rem]:flex-row @[26rem]:items-baseline @[26rem]:justify-between">
+        <span className="min-w-0 text-[0.8125rem] font-medium">{task.title}</span>
+        <span className={small}>#{task.seq} · {panes.find(p => p.paneId === task.assignedPaneId)?.name ?? workspace.name}</span>
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+    </button>)];
+  const stats = [
+    [t('order.home.merged'), data?.digest.mergedCount, GitMerge, 'merged', green],
+    [t('order.home.accepted'), accepted.length, ShieldCheck, 'accepted', 'text-[var(--accent-fg)]'],
+    [t('order.home.needs'), decisions.length, ClipboardCheck, 'decisions', decisions.length ? amber : 'text-[var(--text-muted)]'],
+    [t('order.home.active'), work.length, Clock3, 'running', 'text-[var(--text-muted)]'],
+  ] as const;
+  return <>
+    <section className="@container flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] [overflow-wrap:anywhere]"
+      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection}>
+      <div className="mx-auto max-w-[80rem] space-y-4 px-3 py-4 @[36rem]:px-6 @[36rem]:py-6 @[62rem]:px-9">
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="min-w-0">
+            <div className={small + ' mb-1 flex flex-wrap items-baseline gap-x-2'}>
+              <span className="max-w-[22rem] truncate">{workspace.name}</span>
+              {data && <time dateTime={data.observedAt}>{t('order.checked', {
+                time: new Date(data.observedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
+              })}</time>}
+            </div>
+            <h2 id="delivery-heading" className="text-xl font-semibold leading-tight tracking-tight text-[var(--text-primary)]">
+              {t('order.home.title')}
+            </h2>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1 @[21rem]:gap-2">
+            <div role="group" aria-label={t('order.home.window')}
+              className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
+              {([24, 168] as const).map(n => <button type="button" key={n} aria-pressed={hours === n}
+                data-testid={'delivery-hours-' + n} onClick={() => setHours(n)}
+                className={button + ' min-h-7 @max-[20rem]:px-1.5 ' + (hours === n ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs' :
+                  'text-[var(--text-muted)] hover:text-[var(--text-primary)]')}>{t(n === 24 ? 'order.home.day' : 'order.home.week')}</button>)}
+            </div>
+            <button className={outline + ' @max-[21rem]:px-1.5'} type="button" onClick={onOpenDigest} data-testid="delivery-digest"
+              title={t('patrols.header.morningDigest')} aria-label={t('patrols.header.morningDigest')}>
+              <FileText aria-hidden className="size-3.5" /><span className="hidden @[21rem]:inline">{t('patrols.header.morningDigest')}</span>
+            </button>
+            <button className={outline + ' @max-[21rem]:px-1.5'} type="button" disabled={busy} onClick={refresh} data-testid="delivery-refresh"
+              aria-label={t('order.home.refresh')} title={t('order.home.refresh')}>
+              <RefreshCw aria-hidden className={'size-3.5 ' + (busy ? 'motion-safe:animate-spin' : '')} />
+            </button>
+          </div>
+        </header>
+        {error && <div role="alert" className={panel + ' flex flex-wrap items-center gap-2 p-4 text-sm'}>
+          <TriangleAlert aria-hidden className={'size-4 ' + amber} />
+          <span className="min-w-0 flex-1">{t('order.home.error')}</span>
+          <button type="button" className={outline} onClick={refresh}>{t('order.home.retry')}</button>
+          <button type="button" className={outline} onClick={() => setView('board')}>{t('order.home.board')}</button>
+        </div>}
+        {missing && <div role="alert" className={'text-sm ' + amber}>{t('order.home.taskFailed')}</div>}
+        {opening && <span className="sr-only" role="status">{t('common.loading')}</span>}
+        {!data && busy && <div role="status" className={'flex items-center justify-center gap-2 py-16 ' + small}>
+          <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" />{t('common.loading')}
+        </div>}
+        {data && <>
+          <div className={panel + ' grid grid-cols-1 @[20rem]:grid-cols-2 @[39rem]:grid-cols-4'} data-testid="delivery-stats">
+            {stats.map(([name, count, Icon, key, ink]) => <button type="button" key={key}
+              data-testid={'delivery-stat-' + key}
+              className="focus-ring-inset group flex min-w-0 items-center justify-between gap-2 border-[var(--border-subtle)] px-3 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] @max-[20rem]:not-first:border-t @[20rem]:flex-col @[20rem]:items-start @[20rem]:px-4 @[20rem]:py-3 @[20rem]:even:border-l @[20rem]:@max-[39rem]:[&:nth-child(n+3)]:border-t @[39rem]:not-first:border-l @[39rem]:px-5 @[39rem]:py-4"
+              onClick={() => {
+                const target = document.getElementById('delivery-' + key);
+                if (target) { target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest' }); }
+              }}>
+              <span className="flex max-w-full items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
+                <Icon aria-hidden className={'size-4 shrink-0 ' + ink} />{name}
+              </span>
+              <span className="flex shrink-0 items-baseline justify-between gap-1 text-base @[20rem]:w-full @[20rem]:text-2xl font-semibold leading-tight tabular-nums text-[var(--text-primary)]">
+                {count}
+                <ArrowUpRight aria-hidden className="hidden size-3.5 text-[var(--text-muted)] opacity-0 @[20rem]:block transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
+              </span>
+            </button>)}
+          </div>
+          {(data.ordersTruncated || data.plansTruncated || data.digest.mergedCount > data.digest.mergedTasks.length) &&
+            <p className={small}>{t('order.home.overflow')} <button type="button" className={soft} onClick={() => setView('board')}>{t('order.home.allTasks')}</button></p>}
+          <div className="grid grid-cols-1 gap-4 @[52rem]:grid-cols-[minmax(0,1fr)_minmax(18rem,32%)] @[62rem]:gap-5">
+            <div className="min-w-0 space-y-4">
+              <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-decisions">
+                <h3 className={heading}>{t('order.home.needs')}
+                  {multiple && <button type="button" onClick={onOpenInbox} className={soft + ' -my-1 ml-auto'}>
+                    <Inbox aria-hidden className="size-3.5" />{t('inbox.title')}
+                  </button>}
+                </h3>
+                {decisions.length ? <Rows>{decisions}</Rows> : <p className="flex items-center gap-2 px-4 pb-4 pt-1 text-xs text-[var(--text-secondary)]">
+                  <Check aria-hidden className={'size-4 ' + green} />{t('order.home.healthy')}
+                </p>}
+              </section>
+              <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-accepted">
+                <h3 className={heading}>{t('order.home.accepted')}</h3>
+                {accepted.length ? <Rows>{accepted.map(showOrder)}</Rows> :
+                  <p className={small + ' px-4 pb-4'}>{t('order.home.noneAccepted')}</p>}
+              </section>
+              <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-merged">
+                <h3 className={heading}>{t('order.home.history')}<span className={small}>{t(hours === 24 ? 'order.home.day' : 'order.home.week')}</span></h3>
+                {data.digest.mergedTasks.length ? <Rows>{data.digest.mergedTasks.map(item =>
+                  <button type="button" className={row} key={item.id} data-testid={'delivery-merged-' + item.id} onClick={() => void openTask(item.id)}>
+                    <GitMerge aria-hidden className={'size-4 shrink-0 ' + green} />
+                    <span className="min-w-0 flex-1 space-y-1">
+                      <span className="line-clamp-2 text-[0.8125rem] font-medium text-[var(--text-primary)]">{item.title}</span>
+                      {item.conclusion && <span className="line-clamp-2 text-xs text-[var(--text-secondary)]">{item.conclusion}</span>}
+                      <span className={small + ' flex flex-wrap items-center gap-x-2'}>
+                        <span>{t(item.source === 'external_pr' ? 'order.home.external' : 'order.home.local')}</span>
+                        {item.mergedSha && <code title={item.mergedSha}>{item.mergedSha.slice(0, 8)}</code>}
+                        <time dateTime={item.mergedAt}>{formatRelativeTime(item.mergedAt, locale)}</time>
+                      </span>
+                    </span>
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+                  </button>)}</Rows> : <p className={small + ' px-4 pb-4'}>{t('order.home.empty')}</p>}
+              </section>
+              <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-running">
+                <h3 className={heading}>{t('order.home.running')}
+                  <button type="button" className={soft + ' -my-1 ml-auto'} onClick={() => setView('board')}>
+                    <Kanban aria-hidden className="size-3.5" />{t('order.home.board')}
+                  </button>
+                </h3>
+                {work.length ? <Rows>{work}</Rows> : <p className={small + ' px-4 pb-4'}>{t('order.home.emptyWork')}</p>}
+              </section>
+            </div>
+            <div className="min-w-0 space-y-4">
+              {data.plans.length > 0 && <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh} openTask={openTask} />}
+              <TeamPanel report={data.resources} refresh={refresh} />
+              <section className={panel}>
+                <h3 className={heading}>{t('order.home.patrols')}</h3>
+                <button type="button" className={row} onClick={() => setView('patrols')}>
+                  <span className={'min-w-0 flex-1 text-xs text-[var(--text-secondary)]'}>
+                    {t('order.home.quiet', { n: data.digest.patrols.quietRuns })} · {t('order.home.wakes', { n: data.digest.patrols.wakeCount })}
+                  </span><ArrowUpRight className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />
+                </button>
+              </section>
+            </div>
+          </div>
+        </>}
+      </div>
+    </section>
+    {selected && <TaskDetailDrawer task={selected} initialAction={selection?.feedback ? 'feedback' : null}
+      onClose={() => { setSelection(undefined); refresh(); }} />}
+  </>;
+}

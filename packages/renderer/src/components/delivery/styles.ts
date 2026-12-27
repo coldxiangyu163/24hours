@@ -1,0 +1,11 @@
+export const panel = 'min-w-0 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]';
+export const heading = 'flex min-w-0 flex-wrap items-center gap-2 px-4 pt-3.5 pb-2 text-[0.8125rem] font-semibold text-[var(--text-primary)]';
+export const small = 'text-[0.6875rem] font-normal leading-relaxed text-[var(--text-muted)]';
+export const button = 'focus-ring inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-50 pointer-coarse:min-h-10';
+export const outline = button + ' border border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]';
+export const primary = button + ' bg-[var(--accent)] text-white hover:brightness-110';
+export const soft = button + ' text-[var(--accent-fg)] hover:bg-[var(--accent-soft)]';
+export const row = 'focus-ring-inset flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-60';
+export const green = 'text-emerald-700 dark:text-emerald-300';
+export const amber = 'text-amber-800 dark:text-amber-300';
+export const field = 'focus-ring block min-h-9 w-full min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]';

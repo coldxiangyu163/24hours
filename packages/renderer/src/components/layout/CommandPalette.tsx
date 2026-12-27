@@ -9,6 +9,7 @@ import {
   FolderOpen,
   GitCommitHorizontal,
   Inbox,
+  LayoutDashboard,
   Kanban,
   Keyboard,
   Languages,
@@ -455,6 +456,12 @@ function CommandPaletteBody({
               shortcut: shortcutFor('kanban_board'),
               icon: Kanban,
               run: () => setActiveView('board'),
+            } satisfies PaletteItem,
+            {
+              id: 'view-delivery', category: viewsCategory, title: t('nav.delivery'),
+              subtitle: t('order.home.subtitle'),
+              keywords: 'delivery orders status capacity plans acceptance 交付 验收 计划 资源 委托',
+              icon: LayoutDashboard, run: () => setActiveView('delivery'),
             } satisfies PaletteItem,
             ...(onOpenDigest ? [{
               id: 'view-digest',

@@ -72,6 +72,7 @@ export const DESKTOP_NOTIFY_ALERT_KINDS: ReadonlySet<Alert['kind']> = new Set([
 
 export const VALID_NAV_VIEWS: ReadonlySet<string> = new Set([
   'panes',
+  'delivery',
   'board',
   'patrols',
   'settings',

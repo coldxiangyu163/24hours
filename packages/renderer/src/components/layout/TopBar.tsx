@@ -382,7 +382,7 @@ export function TopBar({
   const runningPanes = squadMenuOpen ? panes.filter((pane) => pane.status !== 'exited') : [];
   const changingPane = squadMenuOpen && orderedConfigs.some((pane) => pendingPaneActions[pane.id]);
 
-  const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board';
+  const isPrimaryNewTaskView = activeView === 'panes' || activeView === 'board' || activeView === 'delivery';
   const showSquadMenu = activeView === 'panes' || activeView === 'board';
 
   useEffect(() => {

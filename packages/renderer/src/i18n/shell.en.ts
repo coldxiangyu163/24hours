@@ -15,6 +15,7 @@ export const SHELL_EN = {
   'locale.current': 'Language: {language}',
 
   // Primary navigation
+  'nav.delivery': 'Delivery',
   'nav.panes': 'Live Panes',
   'nav.board': 'Kanban',
   'nav.patrols': '24h Patrols',

@@ -15,6 +15,7 @@ import {
   Check,
   ChevronRight,
   Inbox,
+  LayoutDashboard,
   MoreHorizontal,
   PanelLeft,
   PanelLeftOpen,
@@ -1436,6 +1437,18 @@ export function SidebarRail({
               title={`${APP_NAME} v${APP_VERSION}`}
             >
               <BrandIcon className="size-5 shrink-0" />
+            </button>
+          )}
+          {activeWorkspace && activeWorkspace.id === activeWorkspaceId && (
+            <button type="button" data-testid="nav-delivery" aria-label={t('nav.delivery')}
+              aria-current={activeView === 'delivery' ? 'page' : undefined} title={t('nav.delivery')}
+              onClick={() => { setActiveView('delivery'); closeDrawer(); }}
+              className={`focus-ring mb-1.5 flex min-h-8 shrink-0 items-center gap-2 rounded-md text-[0.8125rem] font-medium transition-colors pointer-coarse:min-h-10 ${
+                effectiveCollapsed ? 'justify-center' : 'px-2'
+              } ${activeView === 'delivery' ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' :
+                'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'}`}>
+              <LayoutDashboard aria-hidden className="size-4 shrink-0" strokeWidth={1.65} />
+              {!effectiveCollapsed && <span className="truncate">{t('nav.delivery')}</span>}
             </button>
           )}
           {onOpenInbox && effectiveWorkspaces.length > 1 && (
