@@ -244,6 +244,15 @@ function attachTaskContext(
   return appendMissingAttachments(withFeedback, mergedAttachments);
 }
 
+function assertRecipient(
+  pane: PaneConfig | undefined,
+  expected: Pick<PaneConfig, 'role' | 'adapterId'> | undefined,
+): void {
+  if (expected && (!pane || pane.role !== expected.role || pane.adapterId !== expected.adapterId)) {
+    throw new DaemonHttpError(409, 'PANE_TARGET_CHANGED', 'The recipient changed. Select a recipient again.');
+  }
+}
+
 export class Orchestrator {
   private readonly store: DaemonStore;
   private readonly ptyManager: PtyManager;
@@ -310,6 +319,7 @@ export class Orchestrator {
       );
     }
 
+    assertRecipient(toPane, req.expectedRecipient);
     const fromPane = req.fromPaneId
       ? this.store.getPaneInWorkspace(workspaceId, req.fromPaneId)
       : undefined;
@@ -376,6 +386,8 @@ export class Orchestrator {
       req.attachments,
     );
 
+    // Directory preparation can yield to a live team edit.
+    assertRecipient(this.store.getPaneInWorkspace(workspaceId, paneId), toPane);
     const handoff = this.store.createHandoff({
       workspaceId,
       taskId: task?.id,
@@ -1200,6 +1212,7 @@ export class Orchestrator {
       );
     }
 
+    assertRecipient(requestedTarget, req.expectedRecipient);
     const externalPr = isExternalPrTask(task);
     if (externalPr && requestedTarget.role !== 'review' && requestedTarget.role !== 'advisor') {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_READ_ONLY', 'An external PR can only be sent to a Review or Advisor pane.');
@@ -1395,6 +1408,7 @@ export class Orchestrator {
       assertDispatchOpen(task, req.kind);
     }
 
+    assertRecipient(this.store.getPaneInWorkspace(workspaceId, effectiveTarget.id), effectiveTarget);
     // Recheck after async worktree provisioning before mutating task status, rounds, or alerts.
     if (this.isPaneBlockedForDelivery(effectiveTarget, req.allowWhenBlocked)) {
       return failBlockedHandoff(task);

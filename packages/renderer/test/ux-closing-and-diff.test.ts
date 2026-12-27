@@ -958,14 +958,14 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
   });
 
   describe('4. Form micro-interactions & zh-CN adapter preset mapping', () => {
-    it('updates NewTaskModal submit & Queue only button labels cleanly without task-status-select in en and zh-CN', async () => {
+    it('updates NewTaskModal submit & Save to Inbox button labels cleanly without task-status-select in en and zh-CN', async () => {
       await act(async () => {
         root.render(createElement(NewTaskModal, { open: true, onClose: () => {} }));
       });
 
       expect(host.querySelector('[data-testid="task-status-select"]')).toBeNull();
       expect(byId('create-task-submit').textContent).toContain('Create & Send to Advisor');
-      expect(byId('create-task-queue-only').textContent).toContain('Queue only');
+      expect(byId('create-task-queue-only').textContent).toContain('Save to Inbox');
       expect(byId('new-task-more-options-toggle').getAttribute('aria-expanded')).toBe('false');
 
       await act(async () => {
@@ -993,7 +993,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
         byId<HTMLInputElement>('new-task-route-advisor').click();
       });
       expect(byId('create-task-submit').textContent).toContain('创建并交给 Advisor');
-      expect(byId('create-task-queue-only').textContent).toContain('仅入队待分配');
+      expect(byId('create-task-queue-only').textContent).toContain('仅保存到待分配');
     });
 
     it('hides DraftShield indicators during idle human typing and shows them only on waiting_draft_shield handoffs', async () => {

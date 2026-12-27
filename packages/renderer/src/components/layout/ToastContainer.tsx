@@ -1,20 +1,40 @@
+import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 
-export function ToastContainer() {
+export function ToastContainer({ inDrawer = false }: { inDrawer?: boolean } = {}) {
   const { t } = useI18n();
   const toasts = useAppStore((s) => s.toasts);
   const dismissToast = useAppStore((s) => s.dismissToast);
-  const selectedTaskId = useAppStore((s) => s.selectedTaskId);
   const onBoard = useAppStore(s => s.activeView === 'board');
 
-  if (toasts.length === 0) return null;
+  const [previous] = useState(() => new Set(inDrawer ? toasts.map(toast => toast.id) : []));
+  const drawerOpen = useAppStore(s => s.activeView === 'board' && Boolean(s.selectedTaskId) &&
+    s.tasks.some(task => task.id === s.selectedTaskId));
+  if (toasts.length === 0 || (!inDrawer && drawerOpen)) return null;
 
-  // Leave board actions clear and use the space beside the drawer on desktop.
-  const positionClass = selectedTaskId
-    ? 'top-3 left-4 xl:top-13'
-    : onBoard ? 'bottom-4 right-4' : 'top-13 right-4 max-md:top-[calc(anchor(--top-bar_bottom,3.25rem)+0.5rem)]';
+  // Opening a card already shows its receipt. Keep earlier notices from
+  // obscuring the new controls, and announce subsequent actions in flow.
+  if (inDrawer) {
+    const latest = [...toasts].reverse().find(toast => !previous.has(toast.id) || toast.tone === 'error');
+    if (!latest) return null;
+    return (
+      <div data-testid="drawer-notice" role="status"
+        className="flex max-h-[min(18dvh,5rem)] shrink-0 items-start gap-2 overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 py-1 text-xs">
+        <div className="min-w-0 flex-1 py-1 [overflow-wrap:anywhere]">
+          <span className={latest.tone === 'error' ? 'font-medium text-rose-800 dark:text-rose-300' : 'font-medium'}>{latest.title}</span>
+          {latest.description && latest.tone !== 'success' && <span className="text-[var(--text-secondary)]"> · {latest.description}</span>}
+        </div>
+        <button type="button" className="focus-ring rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
+          aria-label={t('toast.dismissAria')} onClick={() => dismissToast(latest.id)}>
+          <X className="size-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  const positionClass = onBoard ? 'bottom-4 right-4' : 'top-13 right-4 max-md:top-[calc(anchor(--top-bar_bottom,3.25rem)+0.5rem)]';
 
   return (
     <div

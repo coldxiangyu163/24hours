@@ -386,8 +386,9 @@ export class DaemonStore {
         ${opts.taskId ? 'AND h.task_id = ?' : ''}
         AND (h.delivery_status <> 'delivered' OR h.write_pending = 1)
         AND (${pending} (h.delivery_status IN ('failed', 'unconfirmed', 'cancelled')
-          AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.to_pane_id = h.to_pane_id
-            AND n.kind = h.kind AND (n.created_at, n.rowid) > (h.created_at, h.rowid))))
+          AND NOT EXISTS (SELECT 1 FROM handoffs n WHERE n.task_id = h.task_id AND n.kind = h.kind
+            AND (n.to_pane_id = h.to_pane_id OR (h.kind = 'assign' AND h.delivery_status <> 'unconfirmed'))
+            AND (n.created_at, n.rowid) > (h.created_at, h.rowid))))
       ORDER BY h.created_at DESC, h.rowid DESC`)
       .all(workspaceId, ...(opts.taskId ? [opts.taskId] : []));
     return rows.map(({ writePending, ...row }) => ({

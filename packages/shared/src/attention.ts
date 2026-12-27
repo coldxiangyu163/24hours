@@ -49,14 +49,28 @@ export function latestDeliveries(live: readonly Delivery[], history: readonly De
     }
   }
   const latest = new Map<string, Delivery>();
+  const assignment = new Map<string, Delivery>();
   for (const item of byId.values()) {
+    if (item.kind === 'assign' && item.taskId) {
+      const prior = assignment.get(item.taskId);
+      if (!prior || prior.createdAt < item.createdAt) assignment.set(item.taskId, item);
+    }
     const key = [item.taskId, item.toPaneId, item.kind].join('/');
     const prior = latest.get(key);
     if (!prior || prior.createdAt < item.createdAt) latest.set(key, item);
   }
   // A second note to the same recipient cannot supersede an actual queued write.
   const visible = new Set(latest.values());
-  return [...byId.values()].filter(item => visible.has(item) || isPendingDelivery(item));
+  return [...byId.values()].filter(item => {
+    if (isPendingDelivery(item)) return true;
+    if (!visible.has(item)) return false;
+    // One task owner, but independent review recipients. Reassigning retires
+    // a failed or cancelled dispatch, never a possible write to another pane.
+    if (item.kind === 'assign' && (item.deliveryStatus === 'failed' || item.deliveryStatus === 'cancelled')) {
+      return assignment.get(item.taskId!) === item;
+    }
+    return true;
+  });
 }
 
 /** Keep actionable metadata independent of the paginated message bodies.

@@ -456,7 +456,7 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     expect(byId<HTMLInputElement>('batch-task-row-input-1').value).toBe('Second task');
     expect(byId<HTMLInputElement>('batch-task-row-input-2').value).toBe('Third task');
 
-    // Switch dispatch mode to Queue only and submit
+    // Switch dispatch mode to Save to Inbox and submit
     await setControlValue(byId<HTMLSelectElement>('batch-task-dispatch-select'), 'none');
     await clickId('batch-task-submit');
 
@@ -542,11 +542,11 @@ describe('Task #72 P3 secondary entrypoints and polish (6 items)', () => {
     );
     await clickId('new-task-batch-preview-toggle');
 
-    // Default dispatch dropdown is 'dev', but user explicitly clicks "Queue 3 only" ('none')
+    // Default dispatch dropdown is 'dev', but user explicitly clicks "Save 3 to Inbox" ('none')
     expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('dev');
     await clickId('batch-task-queue-only');
 
-    // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Queue only)
+    // Line 2 failed; dispatch dropdown MUST now reflect & lock on 'none' (Save to Inbox)
     expect(byId('batch-task-row-1').getAttribute('data-status')).toBe('failed');
     expect(byId<HTMLSelectElement>('batch-task-dispatch-select').value).toBe('none');
     expect(byId<HTMLSelectElement>('batch-task-dispatch-select').disabled).toBe(true);

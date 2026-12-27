@@ -1240,3 +1240,39 @@ body,
     --status-basis: 100%;
   }
 }
+
+/* A compact composer should always have a scroll path from the text field
+   to the submit action, even with large text or a software keyboard. */
+.task-composer-form {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.task-composer-fields {
+  min-height: min(10rem, 32dvh);
+}
+
+.task-composer footer button {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (height < 36rem) {
+  .task-composer {
+    max-height: 100%;
+  }
+
+  .task-composer > header {
+    padding-block: 0.25rem;
+  }
+
+  .task-composer-form {
+    display: block;
+  }
+
+  .task-composer-fields {
+    overflow: visible;
+    padding-block: 0.75rem;
+  }
+}

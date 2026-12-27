@@ -352,7 +352,8 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
     } catch (err) {
       get().pushToast({
         title: translate(get().locale, 'toast.task.handoffFailed'),
-        description: getErrorMessage(err),
+        description: err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')
+          ? translate(get().locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
         tone: 'error',
       });
       return false;

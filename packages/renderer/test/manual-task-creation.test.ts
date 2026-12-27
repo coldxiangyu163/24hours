@@ -19,6 +19,7 @@ import { TaskDetailDrawer } from '../src/components/board/TaskDetailDrawer';
 import { TopBar } from '../src/components/layout/TopBar';
 import { translate, type TranslationKey } from '../src/i18n';
 import { useAppStore } from '../src/store/appStore';
+import { HANDOFF_WITHDRAWN_REASON } from '@24hours/shared';
 
 const timestamp = '2026-11-27T00:00:00.000Z';
 const attachment: TaskAttachment = {
@@ -343,12 +344,12 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('defaults to Dev dispatch in Dev-only workspaces and saves directly to Inbox via independent Queue only button', async () => {
+  it('defaults to Dev dispatch in Dev-only workspaces and saves directly to Inbox via independent Save to Inbox button', async () => {
     const devOnly = makeWorkspace('workspace-dev-only', ['dev']);
     await act(() => activate(devOnly));
     await openModal();
     expect(submit().textContent).toContain('Create & Send to dev');
-    expect(queueOnly().textContent).toContain('Queue only');
+    expect(queueOnly().textContent).toContain('Save to Inbox');
     await fill(description(), 'Hold in backlog');
     await click(queueOnly());
     expect(apiClient.createTask).toHaveBeenCalledExactlyOnceWith(devOnly.id, expect.objectContaining({
@@ -689,6 +690,85 @@ describe('BoardView toolbar and filtering', () => {
     expect(container.querySelector('[data-testid="task-delivery-created-1"]')).toBeNull();
     expect(byId('task-quick-dispatch-created-1')).toBeTruthy();
   });
+
+  it('lets a human choose a particular Dev and refuses a silent replacement if its client changes', async () => {
+    const team = makeWorkspace('more-than-one', ['dev', 'dev', 'advisor']);
+    const [first, second] = team.panes;
+    second.id = 'original-second';
+    const recipient = () => byId<HTMLSelectElement>('new-task-recipient');
+    await act(() => activate(team));
+    await openModal();
+    await fill(description(), 'Target the right session');
+    await openMoreOptions();
+    await click(route('dev'));
+    expect(recipient().options[0].textContent).not.toBe(recipient().options[1].textContent);
+    await fill(recipient(), second.id);
+    await act(() => activate({ ...team, panes: [{ ...second, adapterId: 'shell' }, first] }));
+    expect(recipient().value).toBe('');
+    expect(submit().disabled).toBe(true);
+    await enter(description(), { ctrlKey: true });
+    expect(apiClient.createTask).not.toHaveBeenCalled();
+    await fill(recipient(), first.id);
+    expect(submit().disabled).toBe(false);
+    await click(submit());
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({
+      toPaneId: first.id, expectedRecipient: { role: 'dev', adapterId: 'claude' },
+    }), team.id);
+  });
+
+  it('keeps the original recipient on batch retry and pauses if that member disappears', async () => {
+    const team = makeWorkspace('batch-team', ['dev', 'dev']);
+    const [first, second] = team.panes;
+    second.id = 'selected';
+    second.name = 'Second Dev';
+    vi.mocked(apiClient.createTask)
+      .mockResolvedValueOnce({ task: makeTask(team.id, { title: 'first task' }, 'one') })
+      .mockRejectedValueOnce(new Error('Network interrupted'))
+      .mockResolvedValueOnce({ task: makeTask(team.id, { title: 'second task' }, 'two') });
+    await act(() => activate(team));
+    await openModal();
+    await fill(description(), 'first task\nsecond task');
+    await click(byId('new-task-batch-preview-toggle'));
+    const select = () => byId<HTMLSelectElement>('batch-task-recipient');
+    await fill(select(), second.id);
+    await click(byId('batch-task-submit'));
+    expect(handoffTask.mock.calls.map(([id, body]) => [id, body.toPaneId])).toEqual([['one', second.id]]);
+    await act(() => activate({ ...team, panes: [{ ...second, name: 'Moved' }, first] }));
+    expect(select().value).toBe(second.id);
+    expect(select().disabled).toBe(true);
+    await act(() => activate({ ...team, panes: [first] }));
+    expect(byId<HTMLButtonElement>('batch-task-retry-failed').disabled).toBe(true);
+    await fill(select(), first.id);
+    await click(byId('batch-task-retry-failed'));
+    expect(handoffTask.mock.calls.map(([id, body]) => [id, body.toPaneId])).toEqual([['one', second.id], ['two', first.id]]);
+    expect(apiClient.createTask).toHaveBeenCalledTimes(3);
+  });
+
+  it('can redirect a withdrawn assignment to another Dev without duplicating execution', async () => {
+    const team = makeWorkspace('reassign-team', ['dev', 'dev']);
+    const [first, second] = team.panes;
+    second.name = 'Dev B';
+    second.id = 'new-target';
+    const task = makeTask(team.id, { title: 'Move this assignment', status: 'active', assignedPaneId: first.id });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const receipt = { id: 'before', taskId: task.id, workspaceId: team.id, kind: 'assign', createdAt: timestamp,
+      toPaneId: first.id, deliveryStatus: 'cancelled', deliveryError: HANDOFF_WITHDRAWN_REASON, deliveryVersion: 2 };
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [task], selectedTaskId: task.id, handoffs: [receipt] });
+    });
+    await fill(byId('drawer-dispatch-recipient'), second.id);
+    expect(handoffTask).not.toHaveBeenCalled();
+    expect(byId('task-dispatch-dev').textContent).toContain('Dev B');
+    await click(byId('task-dispatch-dev'));
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith(task.id, expect.objectContaining({ toPaneId: second.id }));
+    const accepted = { ...receipt, id: 'after', toPaneId: second.id, deliveryStatus: 'delivered', deliveryError: null };
+    await act(() => useAppStore.setState({ handoffs: [accepted, receipt] }));
+    expect(container.querySelector('[data-testid="workspace-recovery"]')).toBeNull();
+    await act(() => useAppStore.setState({ handoffs: [accepted, { ...receipt, deliveryStatus: 'unconfirmed' }] }));
+    expect(byId('workspace-recovery').textContent).toContain('Unconfirmed');
+  });
+
 
   it('offers a failed assignment back to its original Dev and avoids automatic retries for uncertain delivery', async () => {
     const team = makeWorkspace('two-dev', ['dev', 'dev', 'advisor']);

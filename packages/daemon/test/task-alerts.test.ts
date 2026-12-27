@@ -709,6 +709,46 @@ it('returns and broadcasts the live Git head on a priority-only patch', async ()
   }));
 });
 
+it('rejects a changed recipient before dispatch and after the worktree check without advancing the task', async () => {
+  const { daemon, workspace, task, send, dev } = await fixture('single');
+  const target = task('inbox');
+  const path = API_ROUTES.taskHandoff(workspace.id, target.id);
+  const payload = { kind: 'assign', toPaneId: dev.id, message: 'Review after the role change', queueIfStopped: true };
+  const expectedRecipient = { role: 'dev', adapterId: 'shell' };
+  const invalid = await send(path, 'POST', { ...payload, expectedRecipient: { role: 'dev' } });
+  expect(invalid.status).toBe(400);
+  const stale = await send(path, 'POST', { ...payload, expectedRecipient: { role: 'dev', adapterId: 'codex' } });
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ error: { code: 'PANE_TARGET_CHANGED' } });
+  daemon.store.updateWorkspace(workspace.id, { worktreeEnabled: true });
+  const check = vi.spyOn(daemon.gitManager, 'isGitRepo').mockImplementationOnce(async () => {
+    daemon.store.updatePane(workspace.id, dev.id, { role: 'advisor' });
+    return false;
+  });
+  const changed = await send(path, 'POST', { ...payload, expectedRecipient });
+  expect(check).toHaveBeenCalledOnce();
+  expect(changed.status).toBe(409);
+  expect(daemon.store.getTask(target.id)).toMatchObject({ status: 'inbox', assignedPaneId: undefined });
+  expect(daemon.store.countHandoffs(workspace.id)).toBe(0);
+  expect(daemon.ptyManager.hasPendingAutomatedDeliveries(dev.id)).toBe(false);
+});
+
+it('retires an old failed assignment across recipients but keeps an uncertain write and separate reviewer requests', async () => {
+  const { daemon, workspace, task, dev, reviewA, reviewB } = await fixture('single');
+  const target = task('active');
+  const add = (to: PaneConfig, kind: HandoffKind, deliveryStatus: HandoffEvent['deliveryStatus']) =>
+    daemon.store.createHandoff({ workspaceId: workspace.id, taskId: target.id, toPaneId: to.id,
+      toRole: to.role, kind, deliveryStatus, message: kind });
+  add(dev, 'assign', 'failed');
+  add(reviewA, 'assign', 'delivered');
+  expect(daemon.store.recoveryDeliveries(workspace.id)).toEqual([]);
+  const uncertain = add(dev, 'assign', 'unconfirmed');
+  add(reviewB, 'assign', 'delivered');
+  const one = add(reviewA, 'review_request', 'cancelled');
+  add(reviewB, 'review_request', 'delivered');
+  expect(daemon.store.recoveryDeliveries(workspace.id).map(r => r.id)).toEqual([one.id, uncertain.id]);
+});
+
 it('inspects the live queue outside the recent history window, scopes withdrawal and preserves receipts', async () => {
   const { daemon, workspace, target, dev, reviewA, task, ws } = await fixture('single');
   const item = task('active');

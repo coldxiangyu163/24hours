@@ -64,7 +64,7 @@ import { syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntim
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
-import { deliveryLabel, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
+import { deliveryLabel, dispatchNotice, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import {
@@ -86,10 +86,12 @@ import { isImeComposingEvent } from '../../utils/shortcuts';
 import { CopyButton, useCopyFeedback } from '../common/CopyButton';
 import { DrawerShell } from '../common/DrawerShell';
 import { NativeAttachmentStrip } from '../common/NativeAttachmentStrip';
+import { ToastContainer } from '../layout/ToastContainer';
 import { ConfirmDialog } from '../layout/ConfirmDialog';
 import { MergeGateCard, type MergePreviewSummary } from './MergeGateCard';
 import { TaskFeedbackSection, useTaskFeedback } from './TaskFeedback';
 import { TaskPrBadge } from './TaskPrBadge';
+import { DispatchRecipient, matchesRecipient, type Recipient } from './DispatchRecipient';
 import { dispatchTaskReview, runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
 import { TaskActionsMenu, type TaskActions } from './TaskActionsMenu';
 import { resolveTaskTargetPane } from './TaskCard';
@@ -499,8 +501,15 @@ export function TaskDetailDrawer({
   const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
   const panes = activeWorkspace?.panes ?? [];
-  const devPane = panes.find(p => p.role === 'dev' && p.id === task.assignedPaneId)
-    ?? panes.find(p => p.role === 'dev');
+  const devPanes = panes.filter(p => p.role === 'dev');
+  const devPane = devPanes.find(p => p.id === task.assignedPaneId) ?? devPanes[0];
+  const runtimes = useAppStore(s => s.panes);
+  const [dispatchChoice, setDispatchChoice] = useState<Recipient | null>(null);
+  const dispatchPane = dispatchChoice ? devPanes.find(p => matchesRecipient(p, dispatchChoice)) : devPane;
+  const dispatchStatus = dispatchChoice && !dispatchPane
+    ? { blocked: true, hint: t('board.delivery.recipientChanged') }
+    : dispatchNotice(dispatchPane, runtimes, locale);
+  useEffect(() => setDispatchChoice(null), [task.id, task.assignedPaneId]);
   const reviewPanes = panes.filter((p) => p.role === 'review');
   const reviewPane = reviewPanes[0];
   const advisorPane = panes.find((p) => p.role === 'advisor');
@@ -903,12 +912,12 @@ export function TaskDetailDrawer({
   const escalationPending = unresolved.some(h => h.kind === 'advisor_escalation' && isPendingDelivery(h));
 
   const handleDispatchDev = async () => {
-    if (!devPane || dispatching || assignmentPending) return;
+    if (!dispatchPane || dispatchStatus?.blocked || dispatching || assignmentPending) return;
     await runTaskHandoff(task, () => handoffTask(task.id, {
-      toPaneId: devPane.id,
+      toPaneId: dispatchPane.id,
       kind: 'assign',
       message: `Work on task "${task.title}": ${task.description || 'Follow repo AGENTS.md conventions and hand off to Review when ready.'}`,
-      ...dispatchPolicy(devPane),
+      ...dispatchPolicy(dispatchPane),
     }));
   };
 
@@ -1099,24 +1108,30 @@ export function TaskDetailDrawer({
         );
       case 'dispatch':
         return (
-          <button
-            key="dispatch"
-            type="button"
-            data-testid="task-dispatch-dev"
-            disabled={dispatching || assignmentPending || !devPane}
-            title={
-              devPane
-                ? t('board.drawer.action.dispatchDevTitle', { name: devPane.name })
-                : t('board.drawer.action.noDevPane')
-            }
-            onClick={() => void handleDispatchDev()}
-            className={btnClass}
-          >
-            <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{retryAssignment && devPane
-              ? t('board.delivery.reassign', { name: devPane.name })
-              : t('board.drawer.action.dispatchDev')}</span>
-          </button>
+          <div key="dispatch" className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            <DispatchRecipient testId="drawer-dispatch-recipient" candidates={devPanes}
+              selected={dispatchPane} runtimes={runtimes} onSelect={setDispatchChoice}
+              disabled={dispatching || assignmentPending} />
+            <button
+              type="button"
+              data-testid="task-dispatch-dev"
+              disabled={dispatching || assignmentPending || !dispatchPane || dispatchStatus?.blocked}
+              title={dispatchPane
+                ? t('board.drawer.action.dispatchDevTitle', { name: dispatchPane.name })
+                : t('board.drawer.action.noDevPane')}
+              onClick={() => void handleDispatchDev()}
+              className={`${btnClass} max-w-full`}
+            >
+              <Send className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{!dispatchPane && dispatchChoice ? t('board.delivery.choose')
+                : retryAssignment && dispatchPane ? t('board.delivery.reassign', { name: dispatchPane.name })
+                : t('board.drawer.action.dispatchDev')}</span>
+            </button>
+            {dispatchStatus && !assignmentPending && (
+              <p role="status" className={`basis-full text-xs leading-relaxed [overflow-wrap:anywhere] ${dispatchStatus.blocked
+                ? 'text-amber-800 dark:text-amber-300' : 'text-[var(--text-secondary)]'}`}>{dispatchStatus.hint}</p>
+            )}
+          </div>
         );
       case 'review':
         return (
@@ -1521,6 +1536,7 @@ export function TaskDetailDrawer({
           </button>
         </nav>
 
+        <ToastContainer inDrawer />
         {(!task.archived && task.status !== 'done' || pendingMerge && !task.mergedSha) && (
           <RecoveryActions workspaceId={task.workspaceId} merges={pendingMerge && !task.mergedSha ? [pendingMerge] : []}
             deliveries={unresolved} onPane={openTerminal} onTask={() => setActiveTab('changes')}

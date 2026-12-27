@@ -24,11 +24,14 @@ export function deliveryLabel(item: Delivery, status: PaneRuntimeState['status']
     : getHandoffDeliveryLabel(item.deliveryStatus, locale);
 }
 
-export function dispatchPolicy(pane: Pick<PaneConfig, 'adapterId'>) {
+export function dispatchPolicy(pane: Pick<PaneConfig, 'adapterId' | 'role'>) {
   // A stopped shell could later reopen at a command prompt. Never queue
   // arbitrary task text for execution there.
-  return pane.adapterId === 'shell' ? { respectDraftShield: true } :
-    { respectDraftShield: true, waitForIdle: true, queueIfStopped: true };
+  return {
+    expectedRecipient: { role: pane.role, adapterId: pane.adapterId },
+    respectDraftShield: true,
+    ...(pane.adapterId === 'shell' ? {} : { waitForIdle: true, queueIfStopped: true }),
+  };
 }
 
 export function dispatchNotice(pane: PaneConfig | undefined, runtimes: readonly PaneRuntimeState[], locale: Locale) {

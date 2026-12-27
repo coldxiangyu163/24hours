@@ -1,13 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertTriangle, CheckCircle2, ListChecks, Loader2, RotateCcw, Send, Trash2 } from 'lucide-react';
-import type { Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
+import type { PaneConfig, Task, TaskAttachment, TaskPriority, WorkspaceConfig } from '@24hours/shared';
 import { useI18n } from '../../i18n';
 import { selectWorkspacePanes, useAppStore } from '../../store/appStore';
 import { dispatchNotice, dispatchPolicy } from '../../utils/deliveries';
 import { isImeComposingEvent } from '../../utils/shortcuts';
 import { runTaskHandoff } from './pendingTaskHandoffs';
-
-export type BatchDispatchTarget = 'advisor' | 'dev' | 'none';
+import { DispatchRecipient, type DispatchRole as BatchDispatchTarget, type taskDispatchPlan } from './DispatchRecipient';
 
 export interface BatchTaskRow {
   id: string;
@@ -70,8 +69,8 @@ export interface BatchTaskChecklistViewProps {
   activeWorkspace: WorkspaceConfig;
   selectedWorkspaceId: string | null;
   onSelectWorkspaceId: (id: string) => void;
-  dispatchTarget: BatchDispatchTarget | null;
-  onSelectDispatchTarget: (target: BatchDispatchTarget) => void;
+  plan: ReturnType<typeof taskDispatchPlan>;
+  onSelectDispatchTarget: (target: BatchDispatchTarget, pane?: PaneConfig) => void;
   priority?: TaskPriority;
   labels?: readonly string[];
   attachments?: readonly TaskAttachment[];
@@ -91,7 +90,7 @@ export function BatchTaskChecklistView({
   activeWorkspace,
   selectedWorkspaceId,
   onSelectWorkspaceId,
-  dispatchTarget,
+  plan,
   onSelectDispatchTarget,
   priority = 'medium',
   labels = [],
@@ -131,47 +130,8 @@ export function BatchTaskChecklistView({
     targetWorkspaceId === activeWorkspace.id
       ? activeWorkspace
       : workspaces.find((ws) => ws.id === targetWorkspaceId);
-  const advisorPane = selectedWorkspace?.panes.find((pane) => pane.role === 'advisor');
-  const devPane = selectedWorkspace?.panes.find((pane) => pane.role === 'dev');
-  const defaultDispatchTarget: BatchDispatchTarget = advisorPane
-    ? 'advisor'
-    : devPane
-      ? 'dev'
-      : 'none';
-
-  const preferredDispatchTarget = committedDispatchTarget ?? dispatchTarget ?? defaultDispatchTarget;
-  const effectiveDispatchTarget: BatchDispatchTarget =
-    preferredDispatchTarget === 'advisor' && !advisorPane
-      ? devPane ? 'dev' : 'none'
-      : preferredDispatchTarget === 'dev' && !devPane
-        ? advisorPane ? 'advisor' : 'none'
-        : preferredDispatchTarget;
-
-  const routes = useMemo(
-    () =>
-      ({
-        advisor: {
-          pane: advisorPane,
-          label: advisorPane ? t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name }) : '',
-          hint: t('board.newTaskModal.advisorStartsInbox'),
-        },
-        dev: {
-          pane: devPane,
-          label: devPane ? t('board.newTaskModal.dispatchDev', { name: devPane.name }) : '',
-          hint: t('board.newTaskModal.dispatchedStartsActive'),
-        },
-        none: {
-          pane: undefined,
-          label: t('board.newTaskModal.dispatchNone'),
-          hint: t('board.newTaskModal.queueOnlyHint'),
-        },
-      }) as const,
-    [advisorPane, devPane, t],
-  );
-
-  const activeRoute = routes[effectiveDispatchTarget];
+  const { advisorPane, devPane, effectiveDispatchTarget, routes, activeRoute, notice, missing } = plan;
   const runtimes = useAppStore(s => selectWorkspacePanes(s, targetWorkspaceId));
-  const notice = dispatchNotice(activeRoute.pane, runtimes, locale);
   const createdCount = rows.filter((row) => row.status === 'created').length;
   const failedCount = rows.filter((row) => row.status === 'failed').length;
   const pendingValidCount = rows.filter(
@@ -194,11 +154,11 @@ export function BatchTaskChecklistView({
     const submitWorkspaceId = selectedWorkspace.id;
     const resolvedRoute =
       overrideRoute ?? committedDispatchTargetRef.current ?? effectiveDispatchTarget;
-    if (dispatchNotice(routes[resolvedRoute].pane, runtimes, locale)?.blocked) return;
+    if ((missing && resolvedRoute !== 'none') || dispatchNotice(routes[resolvedRoute].pane, runtimes, locale)?.blocked) return;
     if (committedDispatchTargetRef.current === null) {
       committedDispatchTargetRef.current = resolvedRoute;
       setCommittedDispatchTarget(resolvedRoute);
-      onSelectDispatchTarget(resolvedRoute);
+      onSelectDispatchTarget(resolvedRoute, routes[resolvedRoute].pane);
     }
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
@@ -367,9 +327,9 @@ export function BatchTaskChecklistView({
     <div
       data-testid="batch-task-checklist"
       onKeyDown={handleChecklistKeyDown}
-      className="flex min-h-0 flex-1 flex-col"
+      className="task-composer-form flex min-h-0 flex-1 flex-col"
     >
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
+      <div className="task-composer-fields min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-3.5 @[24rem]:px-5">
         {/* Verification bar: task count, target workspace, dispatch mode */}
         <div
           data-testid="batch-task-summary"
@@ -400,7 +360,11 @@ export function BatchTaskChecklistView({
               data-testid="batch-task-workspace-select"
               value={targetWorkspaceId}
               disabled={submitting || hasCreatedAny}
-              onChange={(e) => onSelectWorkspaceId(e.target.value)}
+              onChange={(e) => {
+                committedDispatchTargetRef.current = null;
+                setCommittedDispatchTarget(null);
+                onSelectWorkspaceId(e.target.value);
+              }}
               className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
             >
               {!selectedWorkspace && (
@@ -429,11 +393,19 @@ export function BatchTaskChecklistView({
             <select
               id="batch-task-dispatch-select"
               data-testid="batch-task-dispatch-select"
-              value={effectiveDispatchTarget}
-              disabled={submitting || committedDispatchTarget !== null}
-              onChange={(e) => onSelectDispatchTarget(e.target.value as BatchDispatchTarget)}
+              value={missing ? '' : effectiveDispatchTarget}
+              disabled={submitting || (committedDispatchTarget !== null && !notice?.blocked)}
+              onChange={(e) => {
+                const next = e.target.value as BatchDispatchTarget;
+                if (notice?.blocked) {
+                  committedDispatchTargetRef.current = null;
+                  setCommittedDispatchTarget(null);
+                }
+                onSelectDispatchTarget(next, routes[next].pane);
+              }}
               className="focus-ring mt-1 h-7 w-full truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] disabled:opacity-65"
             >
+              {missing && <option value="" disabled>{t('board.delivery.choose')}</option>}
               {advisorPane && (
                 <option value="advisor">{routes.advisor.label}</option>
               )}
@@ -445,6 +417,12 @@ export function BatchTaskChecklistView({
           </div>
         </div>
 
+        {effectiveDispatchTarget !== 'none' && (
+          <DispatchRecipient testId="batch-task-recipient" candidates={selectedWorkspace?.panes.filter(p => p.role === effectiveDispatchTarget) ?? []}
+            selected={missing ? undefined : activeRoute.pane} runtimes={runtimes}
+            disabled={submitting || (committedDispatchTarget !== null && !notice?.blocked)}
+            onSelect={pane => onSelectDispatchTarget(effectiveDispatchTarget, pane)} />
+        )}
         <p className="text-[0.6875rem] text-[var(--text-muted)]">
           {notice?.hint ?? activeRoute.hint}
         </p>
@@ -636,7 +614,7 @@ export function BatchTaskChecklistView({
             </button>
           ) : hasCreatedAny && pendingValidCount === 0 ? null : (
             <>
-              {activeRoute.pane && (
+              {(activeRoute.pane || missing) && (
                 <button
                   type="button"
                   data-testid="batch-task-queue-only"
@@ -667,6 +645,7 @@ export function BatchTaskChecklistView({
                     ? t('board.newTaskModal.creating')
                     : uploadingAttachments
                       ? t('board.attachments.uploading')
+                      : missing ? t('board.delivery.choose')
                       : activeRoute.pane
                         ? t('board.batchCreate.createAndSendCount', {
                             count: pendingValidCount,

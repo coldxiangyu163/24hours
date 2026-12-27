@@ -34,10 +34,10 @@ import {
   parseBatchTaskLines,
   type BatchTaskRow,
 } from './BatchTaskChecklist';
+import { DispatchRecipient, taskDispatchPlan, type DispatchRole as DispatchTarget, type Recipient } from './DispatchRecipient';
 import { runTaskHandoff } from './pendingTaskHandoffs';
 
 const dispatchTargets = ['advisor', 'dev', 'none'] as const;
-type DispatchTarget = (typeof dispatchTargets)[number];
 
 export function deriveTaskTitle(title: string, description: string, maxLength = 60): string {
   const explicitTitle = title.trim();
@@ -68,14 +68,6 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const selectedWorkspace = targetWorkspaceId === openingWorkspaceId
     ? activeWorkspace
     : workspaces.find((workspace) => workspace.id === targetWorkspaceId);
-  const advisorPane = selectedWorkspace?.panes.find((pane) => pane.role === 'advisor');
-  const devPane = selectedWorkspace?.panes.find((pane) => pane.role === 'dev');
-  const defaultDispatchTarget: DispatchTarget = advisorPane
-    ? 'advisor'
-    : devPane
-      ? 'dev'
-      : 'none';
-
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
@@ -84,6 +76,17 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [dispatchTarget, setDispatchTarget] = useState<DispatchTarget | null>(null);
+  const [recipient, setRecipient] = useState<Recipient | null>(null);
+  const plan = taskDispatchPlan(selectedWorkspace, dispatchTarget, recipient, runtimes, locale);
+  const { advisorPane, devPane, routes, effectiveDispatchTarget, defaultDispatchTarget, missing, notice } = plan;
+  const selectRoute = (role: DispatchTarget | null, pane = role ? routes[role].pane : undefined) => {
+    setDispatchTarget(role);
+    setRecipient(pane ?? null);
+  };
+  const selectWorkspace = (workspaceId: string) => {
+    setSelectedWorkspaceId(workspaceId);
+    setRecipient(null);
+  };
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [batchRows, setBatchRows] = useState<BatchTaskRow[] | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -110,7 +113,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
 
   useLayoutEffect(() => {
     setSelectedWorkspaceId(null);
-    setDispatchTarget(null);
+    selectRoute(null);
     setBatchRows(null);
   }, [openingWorkspaceId]);
 
@@ -125,42 +128,17 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
   }, [open, openingWorkspaceId]);
 
   useLayoutEffect(() => {
-    if (targetWorkspaceUnavailable) {
+    if (targetWorkspaceUnavailable || missing) {
       setMoreOptionsOpen(true);
     }
-  }, [targetWorkspaceUnavailable]);
+  }, [targetWorkspaceUnavailable, missing, open]);
 
   if (!open || !activeWorkspace) return null;
 
-  const preferredDispatchTarget = dispatchTarget ?? defaultDispatchTarget;
-  const effectiveDispatchTarget: DispatchTarget =
-    preferredDispatchTarget === 'advisor' && !advisorPane
-      ? devPane ? 'dev' : 'none'
-      : preferredDispatchTarget === 'dev' && !devPane
-        ? advisorPane ? 'advisor' : 'none'
-        : preferredDispatchTarget;
   const isMac =
     typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform);
   const submitShortcut = isMac ? '⌘↵' : 'Ctrl↵';
-  const routes = {
-    advisor: {
-      pane: advisorPane,
-      label: advisorPane && t('board.newTaskModal.dispatchAdvisor', { name: advisorPane.name }),
-      hint: t('board.newTaskModal.advisorStartsInbox'),
-    },
-    dev: {
-      pane: devPane,
-      label: devPane && t('board.newTaskModal.dispatchDev', { name: devPane.name }),
-      hint: t('board.newTaskModal.dispatchedStartsActive'),
-    },
-    none: {
-      pane: undefined,
-      label: t('board.newTaskModal.dispatchNone'),
-      hint: t('board.newTaskModal.queueOnlyHint'),
-    },
-  } as const;
-  const { pane: target, hint: routeHint } = routes[effectiveDispatchTarget];
-  const notice = dispatchNotice(target, runtimes, locale);
+  const { pane: target, hint: routeHint } = plan.activeRoute;
   const parsedMultiLines = !title.trim() ? parseBatchTaskLines(description) : [];
   const hasContent = Boolean(title.trim() || description.trim() || (batchRows && batchRows.length > 0));
   const ownsDraft = () => session.active && useAppStore.getState().activeWorkspaceId === openingWorkspaceId;
@@ -172,7 +150,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     setBranchName('');
     setAttachments([]);
     setSelectedWorkspaceId(null);
-    setDispatchTarget(null);
+    selectRoute(null);
     setBatchRows(null);
   };
   const closeModal = () => {
@@ -181,7 +159,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       resetDraft();
     } else if (!hasContent && !labelsInput.trim() && !branchName.trim() && !attachments.length && priority === 'medium') {
       setSelectedWorkspaceId(null);
-      setDispatchTarget(null);
+      selectRoute(null);
     }
     onClose();
   };
@@ -192,6 +170,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     ? t('board.newTaskModal.creating')
     : uploadingAttachments
       ? t('board.attachments.uploading')
+      : missing ? t('board.delivery.choose')
       : target
         ? t('board.newTaskModal.createAndDispatch', { name: target.name })
         : t('board.newTaskModal.saveToInbox');
@@ -204,7 +183,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     selectedWorkspaceId && selectedWorkspaceId !== openingWorkspaceId
       ? (selectedWorkspace?.name ?? t('board.newTaskModal.targetUnavailable'))
       : undefined,
-    dispatchTarget !== null && effectiveDispatchTarget !== defaultDispatchTarget
+    dispatchTarget !== null && (effectiveDispatchTarget !== defaultDispatchTarget || recipient?.id !== selectedWorkspace?.panes.find(p => p.role === effectiveDispatchTarget)?.id)
       ? (routes[effectiveDispatchTarget].label || undefined)
       : undefined,
   ].filter((part): part is string => Boolean(part));
@@ -221,7 +200,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
     const resolvedRoute = overrideRoute ?? effectiveDispatchTarget;
     const routeSpec = routes[resolvedRoute];
     const resolvedTargetPane = routeSpec.pane;
-    if (dispatchNotice(resolvedTargetPane, runtimes, locale)?.blocked) return;
+    if ((missing && resolvedRoute !== 'none') || dispatchNotice(resolvedTargetPane, runtimes, locale)?.blocked) return;
     session.submitting = true;
     setError(null);
     setSubmitting(true);
@@ -261,7 +240,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       setBranchName('');
       setAttachments([]);
       setSelectedWorkspaceId(null);
-      setDispatchTarget(null);
+      selectRoute(null);
       onClose();
     }
 
@@ -359,7 +338,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
       focusSyncKey={openingWorkspaceId}
       testId="new-task-modal"
       ariaLabelledBy="new-task-modal-title"
-      backdropClassName="z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-4 backdrop-blur-xs"
+      backdropClassName="z-50 flex items-center justify-center overflow-y-auto bg-black/55 p-2 backdrop-blur-xs sm:p-4"
       bare
     >
       <div
@@ -376,7 +355,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         onDrop={(e) => {
           void handleModalDrop(e);
         }}
-        className={`@container flex max-h-[min(86dvh,calc(100dvh-2rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
+        className={`task-composer @container flex max-h-[min(90dvh,100%)] w-full max-w-xl flex-col overflow-hidden rounded-xl border bg-[var(--bg-surface)] shadow-2xl ${
           dragOver
             ? 'border-[var(--accent-fg)] ring-2 ring-[var(--accent-fg)]/30'
             : 'border-[var(--border-default)]'
@@ -418,9 +397,9 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
             workspaces={workspaces}
             activeWorkspace={activeWorkspace}
             selectedWorkspaceId={selectedWorkspaceId}
-            onSelectWorkspaceId={setSelectedWorkspaceId}
-            dispatchTarget={dispatchTarget}
-            onSelectDispatchTarget={setDispatchTarget}
+            onSelectWorkspaceId={selectWorkspace}
+            plan={plan}
+            onSelectDispatchTarget={selectRoute}
             priority={priority}
             labels={parsedLabels}
             attachments={attachments}
@@ -447,14 +426,14 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
         <form
           noValidate
           aria-busy={submitting}
-          className="flex min-h-0 flex-1 flex-col"
+          className="task-composer-form flex min-h-0 flex-1 flex-col"
           onSubmit={handleSubmit}
           onKeyDown={handleComposerKeyDown}
           onPaste={(e) => {
             void handlePaste(e);
           }}
         >
-          <div inert={submitting} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @[24rem]:px-5">
+          <div inert={submitting} className="task-composer-fields min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4 @[24rem]:px-5">
             <div>
               <label htmlFor="new-task-description" className="text-xs font-medium text-[var(--text-secondary)]">
                 {t('board.newTaskModal.descAria')}
@@ -640,7 +619,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                         title={selectedWorkspace?.name}
                         value={targetWorkspaceId}
                         disabled={submitting}
-                        onChange={(event) => setSelectedWorkspaceId(event.target.value)}
+                        onChange={(event) => selectWorkspace(event.target.value)}
                         className="focus-ring h-7 min-w-0 max-w-64 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 px-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
                       >
                         {!selectedWorkspace && (
@@ -676,13 +655,20 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                                 value={routeTarget}
                                 checked={effectiveDispatchTarget === routeTarget}
                                 disabled={submitting}
-                                onChange={() => setDispatchTarget(routeTarget)}
+                                onChange={() => selectRoute(routeTarget)}
                                 className="size-3.5 shrink-0 cursor-pointer accent-[var(--accent-fg)]"
                               />
                               <span className="[overflow-wrap:anywhere]">{label}</span>
                             </label>
                           );
                         })}
+                      </div>
+                    )}
+                    {effectiveDispatchTarget !== 'none' && (
+                      <div className="mt-2 empty:hidden">
+                        <DispatchRecipient testId="new-task-recipient" candidates={selectedWorkspace?.panes.filter(p => p.role === effectiveDispatchTarget) ?? []}
+                          selected={missing ? undefined : target} runtimes={runtimes} disabled={submitting}
+                          onSelect={pane => selectRoute(effectiveDispatchTarget, pane)} />
                       </div>
                     )}
                     <p id="new-task-route-hint" className="mt-2 text-xs leading-relaxed [overflow-wrap:anywhere] text-[var(--text-secondary)]">{routeHint}</p>
@@ -713,12 +699,12 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 <span className="truncate">{t('board.attachments.uploadingWaitHint')}</span>
               </span>
             ) : (
-              <span className="flex min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)]">
+              <span className="hidden min-w-0 items-center gap-1.5 text-xs text-[var(--text-muted)] @[26rem]:flex pointer-coarse:hidden">
                 <kbd className="font-mono-code rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[0.625rem]">Esc</kbd>
                 <span className="hidden @[26rem]:inline">{t('board.newTaskModal.closeHint')}</span>
               </span>
             )}
-            <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 data-testid="create-task-cancel"
@@ -728,7 +714,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
               >
                 {t('common.cancel')}
               </button>
-              {target && (
+              {(target || missing) && (
                 <button
                   type="button"
                   data-testid="create-task-queue-only"
@@ -752,13 +738,13 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                 disabled={submitting || uploadingAttachments || !selectedWorkspace || notice?.blocked}
                 aria-busy={submitting || uploadingAttachments || undefined}
                 title={uploadingAttachments ? t('board.attachments.uploadingWaitHint') : undefined}
-                className={`focus-ring group/task-submit inline-flex min-h-9 items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 disabled:opacity-60 ${
+                className={`focus-ring group/task-submit inline-flex min-h-9 min-w-0 max-w-full items-center gap-2 rounded-md border px-3.5 py-1 text-xs font-semibold enabled:hover:brightness-110 disabled:opacity-60 ${
                   !submitting && (!selectedWorkspace || uploadingAttachments)
                     ? 'cursor-not-allowed border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] forced-colors:border-[GrayText] forced-colors:text-[GrayText]'
                     : `border-transparent bg-[var(--accent)] text-white forced-colors:border-[ButtonText] forced-colors:text-[ButtonText] ${submitting ? 'cursor-wait' : 'cursor-pointer'}`
                 }`}
               >
-                <span>
+                <span className="min-w-0 truncate" title={submitLabel}>
                   {submitLabel}
                 </span>
                 {!submitting && !uploadingAttachments && selectedWorkspace && (

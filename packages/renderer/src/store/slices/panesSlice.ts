@@ -1,4 +1,4 @@
-import { apiClient } from '../../api/client';
+import { apiClient, ApiClientError } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import {
   buildWorkspaceTabs,
@@ -558,7 +558,8 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
     } catch (err) {
       get().pushToast({
         title: translate(get().locale, 'toast.pane.sendFailed'),
-        description: getErrorMessage(err),
+        description: err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')
+          ? translate(get().locale, 'board.delivery.recipientChanged') : getErrorMessage(err),
         tone: 'error',
       });
       return null;

@@ -750,6 +750,8 @@ export interface PaneRuntimeResponse {
 }
 
 export interface SendPaneMessageRequest {
+  /** Reject stale UI choices if the pane has since changed roles or clients. */
+  expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;
   text: string;
   /** Append newline / CR submit after text (default true). */
   submit?: boolean;
@@ -913,6 +915,8 @@ export interface TransferTaskResponse {
 }
 
 export interface CreateHandoffRequest {
+  /** Reject stale UI choices if the pane has since changed roles or clients. */
+  expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;
   fromPaneId?: string;
   toPaneId: string;
   kind: HandoffKind;

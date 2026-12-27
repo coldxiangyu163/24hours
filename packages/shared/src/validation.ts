@@ -1165,6 +1165,13 @@ export function validateUpdateCollaborationPreferencesRequest(
   return { ok: true, data: input as unknown as UpdateCollaborationPreferencesRequest };
 }
 
+function validateExpectedRecipient(value: unknown, errors: string[]) {
+  if (value === undefined) return;
+  if (!isRecord(value) || !isPaneRole(value.role) || !isNonEmptyString(value.adapterId)) {
+    errors.push('expectedRecipient must specify a role and adapterId.');
+  }
+}
+
 export function validateSendPaneMessageRequest(
   input: unknown,
 ): ValidationResult<SendPaneMessageRequest> {
@@ -1172,6 +1179,7 @@ export function validateSendPaneMessageRequest(
     return { ok: false, errors: ['Request body must be a JSON object.'] };
   }
   const errors: string[] = [];
+  validateExpectedRecipient(input.expectedRecipient, errors);
   const hasAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
   if (typeof input.text !== 'string' || (input.text.length === 0 && !hasAttachments)) {
     errors.push('text must be a non-empty string (unless attachments are provided).');
@@ -1464,6 +1472,7 @@ export function validateCreateHandoffRequest(
     return { ok: false, errors: ['Request body must be a JSON object.'] };
   }
   const errors: string[] = [];
+  validateExpectedRecipient(input.expectedRecipient, errors);
   if (!isNonEmptyString(input.toPaneId)) errors.push('toPaneId must be a non-empty string.');
   if (!isHandoffKind(input.kind)) {
     errors.push(`kind must be one of: ${HANDOFF_KINDS.join(', ')}.`);
