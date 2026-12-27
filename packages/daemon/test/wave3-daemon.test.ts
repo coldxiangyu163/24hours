@@ -1008,13 +1008,31 @@ describe('Wave 3: Dual-review aggregation (dual_consensus & advisor_synthesizes)
     const wrong = { role: 'custom' as const, adapterId: 'shell' };
     const req: RecordReviewRequest = { clientRequestId: 'changed_pane', reviewerPaneId: reviewA.id,
       decision: 'changes_requested', notifyPaneId: dev.id, summary: 'Only notify the chosen recipient' };
-    for (const guard of [{ expectedReviewer: wrong }, { expectedRecipient: wrong }]) {
+    for (const guard of [{ expectedReviewer: wrong }, { expectedRecipient: wrong }, { expectedAssigneeId: 'previous' }]) {
       await expect(daemon.orchestrator.recordReview(ws.id, task.id, { ...req, ...guard }))
         .rejects.toMatchObject({ code: 'PANE_TARGET_CHANGED' });
     }
     expect(daemon.store.getTask(task.id)!.reviewRound).toBe(0);
     expect(daemon.store.getReviewReceipt(task, req.clientRequestId!)).toBeUndefined();
     expect(daemon.store.countHandoffs(ws.id)).toBe(0);
+  });
+
+  it('keeps an opted-in review notification queued once and does not reuse a key across delivery policies', async () => {
+    const { daemon, ws, task, reviewA, dev } = await createReviewFixture({ repoPath: initTempGitRepo(), reviewMode: 'single' });
+    const req: RecordReviewRequest = {
+      clientRequestId: 'queue_notice', reviewerPaneId: reviewA.id, decision: 'changes_requested', notifyPaneId: dev.id,
+      waitForIdle: true, queueIfStopped: true, expectedAssigneeId: null, summary: 'Retain focus',
+      expectedRecipient: { role: dev.role, adapterId: dev.adapterId },
+    };
+    const post = (body: object) => fetch(daemon.url + API_ROUTES.taskReview(ws.id, task.id), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await post({ ...req, queueIfStopped: 'true' })).status).toBe(400);
+    const first = await (await post(req)).json() as RecordReviewResponse;
+    expect(first.handoff).toMatchObject({ toPaneId: dev.id, deliveryStatus: 'queued', waitForIdle: true });
+    expect((await post({ ...req, waitForIdle: false })).status).toBe(409);
+    expect(await (await post(req)).json()).toMatchObject({ recovered: true, handoff: { id: first.handoff!.id } });
+    expect(daemon.store.countHandoffs(ws.id)).toBe(1);
   });
 
   async function createSynthesisReview(maxReviewRounds = 2) {

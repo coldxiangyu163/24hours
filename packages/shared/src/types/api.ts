@@ -977,7 +977,12 @@ export interface RecordReviewRequest {
   /** A single save action, shared by all retries for this task. */
   clientRequestId?: string;
   expectedReviewer?: Pick<PaneConfig, 'role' | 'adapterId'>;
+  /** Prevent a pending return to Dev from targeting a previous task owner. */
+  expectedAssigneeId?: string | null;
   expectedRecipient?: Pick<PaneConfig, 'role' | 'adapterId'>;
+  /** Delivery policy for an explicitly selected follow-up pane. */
+  waitForIdle?: boolean;
+  queueIfStopped?: boolean;
   reviewerPaneId: string;
   decision: 'approved' | 'changes_requested' | 'escalated';
   summary: string;

@@ -1580,8 +1580,15 @@ export function validateRecordReviewRequest(
     errors.push('clientRequestId must be 1-128 letters, digits, underscores or hyphens.');
   }
   validateExpectedRecipient(input.expectedReviewer, errors, 'expectedReviewer');
+  if (input.expectedAssigneeId !== undefined && input.expectedAssigneeId !== null && !isNonEmptyString(input.expectedAssigneeId)) {
+    errors.push('expectedAssigneeId must be a non-empty string or null.');
+  }
   validateExpectedRecipient(input.expectedRecipient, errors);
-  if ((input.notifyPaneId !== undefined || input.expectedRecipient !== undefined) && !isNonEmptyString(input.notifyPaneId)) {
+  for (const field of ['waitForIdle', 'queueIfStopped'] as const) {
+    if (input[field] !== undefined && typeof input[field] !== 'boolean') errors.push(`${field} must be a boolean.`);
+  }
+  if ((input.notifyPaneId !== undefined || input.expectedRecipient !== undefined ||
+       input.waitForIdle || input.queueIfStopped) && !isNonEmptyString(input.notifyPaneId)) {
     errors.push('notifyPaneId must be a non-empty string when specifying a recipient.');
   }
   if (

@@ -13,6 +13,8 @@ function requestHash(req: RecordReviewRequest) {
     req.reviewerPaneId, req.decision, req.summary, req.headSha, Boolean(req.requireCurrentHead),
     req.notifyPaneId, req.expectedReviewer?.role, req.expectedReviewer?.adapterId,
     req.expectedRecipient?.role, req.expectedRecipient?.adapterId,
+    ...(req.expectedAssigneeId !== undefined ? [req.expectedAssigneeId] : []),
+    ...(req.waitForIdle || req.queueIfStopped ? [Boolean(req.waitForIdle), Boolean(req.queueIfStopped)] : []),
   ])).digest('hex');
 }
 

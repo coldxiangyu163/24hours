@@ -1,5 +1,6 @@
 import {
   INTERRUPTED_HANDOFF, SHELL_PROMPT_REJECTED, STOPPED_HANDOFF, canReceiveTaskPrompt,
+  PANE_BLOCKED_ERROR_CODE, PANE_WAITING_INPUT_ERROR_CODE,
   isPendingDelivery,
   isOutstandingDelivery,
   isWithdrawn,
@@ -20,6 +21,12 @@ export function unresolvedDeliveries(live: readonly Delivery[], history: readonl
 export function deliveryProblem(item: Delivery & { error?: string }, locale: Locale) {
   if (isWithdrawn(item)) return undefined;
   const reason = item.deliveryError || item.error;
+  if (reason?.startsWith('[' + PANE_WAITING_INPUT_ERROR_CODE + ']') || reason?.startsWith('[' + PANE_BLOCKED_ERROR_CODE + ']')) {
+    return translate(locale, 'board.delivery.promptBlocked');
+  }
+  if (reason?.endsWith('(' + item.toPaneId + ') is stopped. Start the pane or enable queueIfStopped to queue delivery.')) {
+    return translate(locale, 'board.delivery.stoppedBeforeSend');
+  }
   if (reason === SHELL_PROMPT_REJECTED) return translate(locale, 'board.delivery.shellBlocked');
   if (reason === INTERRUPTED_HANDOFF) return translate(locale, 'board.delivery.interrupted');
   if (reason === STOPPED_HANDOFF) return translate(locale, 'board.delivery.restarted');

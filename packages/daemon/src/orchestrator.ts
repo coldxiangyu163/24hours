@@ -2408,6 +2408,9 @@ export class Orchestrator {
     const reviewerPane = paneById.get(req.reviewerPaneId);
     assertRecipient(reviewerPane, req.expectedReviewer);
     if (req.notifyPaneId) assertRecipient(paneById.get(req.notifyPaneId), req.expectedRecipient);
+    if (req.notifyPaneId && req.expectedAssigneeId !== undefined && (task.assignedPaneId ?? null) !== req.expectedAssigneeId) {
+      throw new DaemonHttpError(409, 'PANE_TARGET_CHANGED', 'The task owner changed. Review the notification recipient.');
+    }
     if (req.clientRequestId && isClosedTask(task)) {
       throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
     }
@@ -2502,7 +2505,7 @@ export class Orchestrator {
       if (req.clientRequestId) this.store.saveReviewReceipt(task.id, req, response, 'recorded');
       if (stillCurrent && retry.decision === 'changes_requested' && req.notifyPaneId && task.status === 'active' &&
         this.store.getSynthesisDeliveryState(task.id, req.notifyPaneId, receiptKey(retry)) !== 'active_or_delivered') {
-        response.handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, retry, maxRounds, receiptKey(retry));
+        response.handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, retry, maxRounds, receiptKey(retry), req);
       }
       return response;
     }
@@ -2910,6 +2913,9 @@ export class Orchestrator {
               `[Review Approved] Task "${task.title}" (${task.id}): ${req.summary}`,
               task,
             ),
+            expectedRecipient: req.expectedRecipient,
+            waitForIdle: req.waitForIdle,
+            queueIfStopped: req.queueIfStopped,
             submit: true,
             respectDraftShield: true,
             fromPaneId: reviewerPane.id,
@@ -2926,7 +2932,7 @@ export class Orchestrator {
         );
       }
     } else if (req.notifyPaneId && !isLateApproval && (!isApproval || (canApprove && !synthesisAdvisor))) {
-      handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, verdict, maxRounds, receiptKey(verdict));
+      handoff = await this.notifyReviewFeedback(workspace, task, reviewerPane, req.notifyPaneId, verdict, maxRounds, receiptKey(verdict), req);
     }
 
     const currentTask = this.store.getTask(task.id);
@@ -2947,6 +2953,7 @@ export class Orchestrator {
   private notifyReviewFeedback(
     workspace: WorkspaceConfig, task: Task, reviewer: PaneConfig, toPaneId: string,
     vote: ReviewVerdict, maxRounds: number, synthesisKey: string,
+    delivery: Pick<RecordReviewRequest, 'expectedRecipient' | 'waitForIdle' | 'queueIfStopped'>,
   ): Promise<HandoffEvent> {
     const toRole = this.store.getPaneInWorkspace(workspace.id, toPaneId)?.role;
     const approved = vote.decision === 'approved';
@@ -2955,6 +2962,9 @@ export class Orchestrator {
       : `[Review R${vote.round}/${maxRounds} Changes Requested] Task "${task.title}": ${vote.summary}`;
     return this.sendToPane(workspace.id, toPaneId, {
       text: attachTaskContext(text, task, { toRole, repoPath: workspace.repoPath }),
+      expectedRecipient: delivery.expectedRecipient,
+      waitForIdle: delivery.waitForIdle,
+      queueIfStopped: delivery.queueIfStopped,
       submit: true, respectDraftShield: true, fromPaneId: reviewer.id,
       kind: approved ? 'review_approved' : 'review_feedback', taskId: task.id,
     }, { fromRole: reviewer.role, round: vote.round, maxRounds, synthesisKey, escalatedToAdvisor: false, skipTaskContextPrefix: true });

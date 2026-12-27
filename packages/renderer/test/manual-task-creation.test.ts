@@ -1572,6 +1572,56 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     expect(container.querySelector('[data-testid="record-review-form"]')).toBeNull();
   });
 
+  it.each(['queue', 'opt out', 'reassigned', 'waiting_input', 'restored'] as const)(
+    'only notifies the confirmed developer when requesting changes (%s)', async mode => {
+      const team = makeWorkspace('notify', ['dev', 'dev', 'review']);
+      const [first, second] = team.panes;
+      second.id = 'selected-dev';
+      second.name = 'Dev B';
+      const task = makeTask(team.id, { title: 'Confirm Dev', status: 'review', assignedPaneId: second.id });
+      const record = vi.fn<typeof initialState.recordReview>().mockResolvedValue(true);
+      const detail = vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+      await act(() => {
+        activate(team);
+        useAppStore.setState({ tasks: [task], selectedTaskId: task.id, recordReview: record, panes: [{
+          ...second, paneId: second.id, status: mode === 'waiting_input' ? 'waiting_input' : 'exited',
+          statusSource: 'hook', cwd: team.repoPath, cols: 80, rows: 24, restartCount: 0, stalled: false,
+        }] });
+      });
+      await click(byId('task-record-review-toggle'));
+      await fill(byId('review-summary-input'), 'Recheck keyboard focus');
+      await fill(byId('review-decision-select'), 'changes_requested');
+      const option = () => byId<HTMLInputElement>('review-notify');
+      expect(option().checked).toBe(mode !== 'waiting_input');
+      expect(option().disabled).toBe(mode === 'waiting_input');
+      if (mode === 'opt out') await click(option());
+      if (mode === 'reassigned') {
+        const updated = { ...task, assignedPaneId: first.id };
+        detail.mockResolvedValue({ task: updated, events: [], handoffs: [] });
+        await act(() => { useAppStore.setState({ tasks: [updated] }); });
+        expect(byId('review-routing-hint').textContent).toContain('recipient changed');
+      }
+      if (mode === 'restored') {
+        await click(byId('close-task-drawer'));
+        await click(byId('confirm-dialog-alternative'));
+        await click(byId('task-draft-' + task.id));
+        await click(byId('detail-resume-review'));
+        await fill(byId('review-decision-select'), 'changes_requested');
+      }
+      expect(option().checked).toBe(mode === 'queue');
+      await click(byId('submit-review-verdict'));
+      expect(record).toHaveBeenCalledTimes(1);
+      const request = record.mock.calls[0]![1];
+      if (mode === 'queue') {
+        expect(request).toMatchObject({ notifyPaneId: second.id, waitForIdle: true, queueIfStopped: true,
+          expectedAssigneeId: second.id, expectedRecipient: { role: 'dev', adapterId: 'claude' } });
+      } else {
+        expect(request.notifyPaneId).toBeUndefined();
+        expect(request.queueIfStopped).toBeUndefined();
+      }
+    },
+  );
+
   it('uses the current owner for saved feedback and quick review, and preserves a deliberate change of recipient', async () => {
     const team = makeWorkspace('owners', ['dev', 'dev', 'review', 'advisor']);
     const [first, second, reviewer, advisor] = team.panes;

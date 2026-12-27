@@ -65,6 +65,7 @@ import { detailDraftKey, useWindowDraft } from '../../store/windowDrafts';
 import { readDetailDraft, type DetailDraft } from './detailDraft';
 import { recipientRef } from './taskDraft';
 import { useReviewReceipt } from './useReviewReceipt';
+import { ReviewNotification, useReviewNotification } from './ReviewNotification';
 import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '../../store/syncRuntime';
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
@@ -217,10 +218,10 @@ export function resolveReviewSubmitRouting(params: {
   const maxRounds = task.maxReviewRounds || workspace.maxReviewRounds || 2;
   const nextRound = task.reviewRound + 1;
   const willHitReviewCap =
-    decision === 'changes_requested' && shouldEscalateReview(nextRound, maxRounds);
+    decision === 'changes_requested' && selectedReviewer?.role !== 'advisor' && shouldEscalateReview(nextRound, maxRounds);
 
   const notifyPaneId =
-    decision === 'changes_requested' && !routesToAdvisorSynthesis && devPane && canReceiveTaskPrompt(devPane)
+    decision === 'changes_requested' && !willHitReviewCap && !routesToAdvisorSynthesis && devPane && canReceiveTaskPrompt(devPane)
       ? devPane.id
       : undefined;
 
@@ -1036,6 +1037,13 @@ function TaskEditor({
       })
     : null;
 
+  const notification = useReviewNotification(
+    reviewDecision === 'changes_requested', panes.find(p => p.id === reviewRouting?.notifyPaneId), runtimes, Boolean(saved?.review),
+  );
+  const reviewSubmitKey = !notification.target ? 'board.drawer.action.recordVerdict'
+    : !notification.notify ? 'board.reviewNotify.only'
+    : notification.status === 'exited' ? 'board.reviewNotify.queue' : 'board.reviewNotify.send';
+
   const handlePullReviewFromPane = async () => {
     if (!activeWorkspace || !reviewerPaneId) return;
     const revision = ++reviewRevision.current;
@@ -1069,7 +1077,7 @@ function TaskEditor({
 
   const handleSubmitReview = async () => {
     if (!reviewRouting || !selectedReviewer || !reviewReady || !reviewDecision || dispatching || pullingFromPane) return;
-    const notify = panes.find(p => p.id === reviewRouting.notifyPaneId);
+    const { notify } = notification;
     setDispatching(true);
     try {
       await receipt.submit({
@@ -1078,7 +1086,11 @@ function TaskEditor({
         decision: reviewDecision,
         summary: reviewSummary.trim(),
         ...(boundReview ? { headSha: reviewHead, requireCurrentHead: true } : {}),
-        ...(notify ? { notifyPaneId: notify.id, expectedRecipient: { role: notify.role, adapterId: notify.adapterId } } : {}),
+        ...(notify ? {
+          notifyPaneId: notify.id, expectedRecipient: { role: notify.role, adapterId: notify.adapterId },
+          expectedAssigneeId: task.assignedPaneId ?? null,
+          waitForIdle: true, queueIfStopped: true,
+        } : {}),
       });
     } finally {
       setDispatching(false);
@@ -2033,7 +2045,9 @@ function TaskEditor({
                     placeholder={t('board.drawer.verdict.placeholder')}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
-                  {reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
+                  {notification.target ? (
+                    <ReviewNotification option={notification} disabled={reviewLocked} />
+                  ) : reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
                     <p
                       data-testid="review-routing-hint"
                       className={`text-[0.6875rem] leading-snug ${
@@ -2076,7 +2090,7 @@ function TaskEditor({
                         onClick={() => void handleSubmitReview()}
                         className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
                       >
-                        {t('board.drawer.action.recordVerdict')}
+                        {t(reviewSubmitKey)}
                       </button>
                     </div>
                   </div>
