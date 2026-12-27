@@ -1,12 +1,41 @@
-import { validOrderId } from '@24hours/shared';
+import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
+import { WorkPlanService } from '../../orders/plans.js';
 import { WorkOrderService } from '../../orders/service.js';
 import type { DaemonRouteContext, WorkspaceRouteContext } from '../context.js';
 import { readJsonBody, sendJson } from '../webUiAuth.js';
 
 export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, request: WorkspaceRouteContext) {
   const { req, res, parts, method, workspace, noStoreHeaders } = request;
-  if (parts[3] !== 'orders') return false;
+  if (parts[3] !== 'orders' && parts[3] !== 'plans') return false;
+  const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
+  if (parts[3] === 'plans') {
+    const plan = new WorkPlanService(ctx);
+    const id = parts[4];
+    if (method === 'GET' && parts.length === 5 && validOrderId(id)) {
+      sendJson(res, 200, await plan.show(workspace, id), noStoreHeaders);
+      return true;
+    }
+    if (method !== 'POST') return false;
+    const preview = parts.length === 5 && id === 'check';
+    if (managed && !preview) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake can change work plans.');
+    const raw = await readJsonBody(req);
+    if (parts.length === 4 || preview) {
+      const { receipt, created } = await plan.intake(workspace, raw, preview);
+      sendJson(res, created ? 201 : 200, receipt, noStoreHeaders);
+      return true;
+    }
+    if (parts.length !== 6 || !validOrderId(id) || !isRecord(raw)) return false;
+    if (parts[5] === 'advance' && onlyKeys(raw, ['stepId', 'baseSha']) && validOrderId(raw.stepId) && fullOrderSha(raw.baseSha)) {
+      sendJson(res, 200, await plan.advance(workspace, id, raw.stepId, raw.baseSha), noStoreHeaders);
+      return true;
+    }
+    if ((parts[5] === 'pause' || parts[5] === 'resume') && onlyKeys(raw, [])) {
+      sendJson(res, 200, await plan.pause(workspace, id, parts[5] === 'pause'), noStoreHeaders);
+      return true;
+    }
+    throw new DaemonHttpError(400, 'INVALID_PLAN_ACTION', 'Use the advertised next step and full expected base SHA.');
+  }
   const service = new WorkOrderService(ctx);
   const id = parts[4];
   if (method === 'GET' && parts.length === 5 && validOrderId(id)) {
@@ -17,7 +46,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
   const action = parts[5];
   const header = (key: string) => typeof req.headers[key] === 'string' ? req.headers[key].trim() : '';
   if (parts.length === 4 || action === 'start' || action === 'retry' || action === 'retry-review') {
-    if (['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers)) {
+    if (managed) {
       throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only the external intake may dispatch or retry a work order.');
     }
     if (parts.length === 4) {

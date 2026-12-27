@@ -117,6 +117,9 @@ export const BOARD_EN = {
   'order.metric.version': 'Input commit',
   'order.metric.result': 'Measurement',
 
+  'order.planGoal': 'Project goal',
+  'order.predecessors': 'Depends on',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

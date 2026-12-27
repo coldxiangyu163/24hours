@@ -1,6 +1,6 @@
 import {
   canReceiveTaskPrompt, fullOrderSha, isRecord, onlyKeys, parseWorkOrder, validOrderId, validOrderText,
-  type OrderCompletion, type OrderMember, type OrderReview, type Task, type WorkspaceConfig,
+  type OrderCompletion, type OrderMember, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
 import { newId } from '../execUtil.js';
@@ -11,7 +11,7 @@ import { orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
 import { readOrderReceipt } from './receipt.js';
 
-type Services = Pick<DaemonRouteContext, 'store' | 'orchestrator' | 'gitManager' | 'wsHub' | 'ptyManager'>;
+export type Services = Pick<DaemonRouteContext, 'store' | 'orchestrator' | 'gitManager' | 'wsHub' | 'ptyManager'>;
 type Actor = { paneId: string; hookToken: string };
 
 function invalid(message: string): never { throw new DaemonHttpError(400, 'INVALID_ORDER', message); }
@@ -76,7 +76,7 @@ export class WorkOrderService {
       !this.ctx.store.listOrders(ws.id).some(r => r.taskId !== order.taskId && ['dispatching', 'baseline'].includes(r.current.phase));
   }
 
-  private async assertBase(ws: WorkspaceConfig, baseSha: string) {
+  async assertBase(ws: WorkspaceConfig, baseSha: string) {
     if (!ws.worktreeEnabled || !ws.repoPath || ws.repoConfigTrusted === false) {
       conflict('ORDER_WORKTREE_REQUIRED', 'Choose a workspace with enabled worktrees and reviewed repository settings.');
     }
@@ -84,15 +84,7 @@ export class WorkOrderService {
     if (head !== baseSha) conflict('ORDER_BASE_CHANGED', 'The target branch no longer matches the supplied base commit.');
   }
 
-  async import(ws: WorkspaceConfig, raw: unknown) {
-    let contract;
-    try { contract = parseWorkOrder(raw); }
-    catch (error) { return invalid(error instanceof Error ? error.message : 'Invalid work order.'); }
-    const previous = this.ctx.store.getOrder(contract.externalId);
-    if (previous) {
-      matchOrder(previous, ws.id, contract);
-      return { created: false, receipt: await this.receipt(ws, contract.externalId) };
-    }
+  assignment(ws: WorkspaceConfig, contract: WorkOrder) {
     const owner = member(ws, contract.developerPaneId, 'dev');
     const reviewers = contract.reviewerPaneIds.map(id => member(ws, id, 'review'));
     const seats = ws.panes.filter(p => p.role === 'review');
@@ -107,12 +99,25 @@ export class WorkOrderService {
       !ws.verifyCommands.some(check => check.id === c.checkId && !check.optional))) {
       return invalid('Each checkId must identify a unique mandatory workspace check.');
     }
+    return { owner, reviewers };
+  }
+
+  async import(ws: WorkspaceConfig, raw: unknown, plan?: OrderRecord['plan']) {
+    let contract;
+    try { contract = parseWorkOrder(raw); }
+    catch (error) { return invalid(error instanceof Error ? error.message : 'Invalid work order.'); }
+    const previous = this.ctx.store.getOrder(contract.externalId);
+    if (previous) {
+      matchOrder(previous, ws.id, contract);
+      return { created: false, receipt: await this.receipt(ws, contract.externalId) };
+    }
+    const { owner, reviewers } = this.assignment(ws, contract);
     await this.assertBase(ws, contract.baseSha);
     if (this.ctx.store.getWorkspace(ws.id)?.updatedAt !== ws.updatedAt) {
       conflict('ORDER_WORKSPACE_CHANGED', 'Read the current workspace before importing.');
     }
     const created = this.ctx.store.createOrder({
-      workspaceId: ws.id, contract, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
+      workspaceId: ws.id, contract, plan, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
       repoPath: ws.repoPath, reviewMode: ws.reviewMode ?? 'single', maxAttempts: ws.maxReviewRounds, current: newAttempt(owner),
     });
     if (created.created) {
@@ -137,6 +142,9 @@ export class WorkOrderService {
       const live = this.ctx.store.getWorkspace(ws.id)!;
       if (!orderPolicyCurrent(order, live, verificationPolicy(live)) || live.defaultBranch !== order.targetBranch) {
         conflict('ORDER_POLICY_CHANGED', 'The pinned verification policy or target branch changed.');
+      }
+      if (order.plan && action === 'start' && this.ctx.store.getPlan(order.plan.externalId)?.paused) {
+        conflict('PLAN_PAUSED', 'Resume this plan before starting a new step.');
       }
       if (action === 'start' && onlyKeys(raw, ['attemptId'])) {
         if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
@@ -219,6 +227,7 @@ export class WorkOrderService {
         this.save(order);
       }
       const brief = [
+        ...(order.plan ? ['Project goal: ' + order.plan.goal, 'Completed dependencies: ' + order.plan.dependsOn.join(', ')] : []),
         'Work order ' + contract.externalId + ' / ' + current.id,
         'Acknowledge with 24h orders ack ' + contract.externalId + ' --attempt ' + current.id,
         contract.goal, 'Allowed files only: ' + contract.allowedPaths.join(', '),

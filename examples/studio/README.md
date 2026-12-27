@@ -66,3 +66,18 @@ For a bug with a reproducible UI or performance symptom, add an optional metric 
 The mandatory workspace command must print one complete line such as `24H_METRIC incorrect_titles 4` on stdout. The daemon runs this check on the pristine task checkout before sending a prompt. It records a reproducible failure only with an observed number outside the target and exit 0 or 1. Keep stdout short. Duplicate markers, truncated output, timeouts, missing files and unrelated failures do not establish a baseline. A candidate must pass the same configured check and meet the limit. `at_least` reverses the comparison for throughput or coverage. The check itself determines the measurement method.
 
 The receipt includes each protected file's Git blob, both observed numbers and their commit IDs. The whole candidate history must stay within the allowed files. Protect the runner, assertions and input fixtures. A check can still be incomplete or misleading. Reviewers must independently inspect the behavior and remaining risks.
+
+## Split a goal into bounded steps
+
+Use [plan.json](./plan.json) to specify the goal, starting revision, prerequisites and acceptance criteria. Each step owns one work order. A lead or Advisor can run the read-only check. The studio authorizes intake. The default is manual advancement.
+
+```sh
+24h plans check --file plan.json -w "$WORKSPACE_ID" --json
+24h plans import --file plan.json -w "$WORKSPACE_ID" --json
+24h plans show studio.titles -w "$WORKSPACE_ID" --json
+24h orders show studio.titles.parse -w "$WORKSPACE_ID" --json
+```
+
+The server reserves all business IDs together and sorts steps in dependency order. A repeated file must have an explicit predecessor. Work on a local target stays serial even across independent steps. A signed-off candidate alone cannot start a dependent task. After a local merge, read `nextStepId` and `expectedBaseSha`. Supply both to `24h plans advance <plan-id> <next-step-id> --sha <expected-base-sha>`. With squash or merge commits the resulting target SHA can differ from the reviewed candidate.
+
+Set `autoAdvanceOnMerge` to true only to authorize the immediate next step after each matching local merge. This never authorizes merging, changing providers or rerunning a lost operation. Use `24h plans pause <plan-id>` to block new steps. Resuming with `24h plans resume <plan-id>` or restarting the daemon never replays missed events. A changed target, team or check policy requires inspection.

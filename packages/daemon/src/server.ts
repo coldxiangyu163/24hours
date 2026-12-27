@@ -4,6 +4,7 @@ import type { WebSocketServer } from 'ws';
 import type { InspectCliAndSkillsOptions } from '@24hours/cli/install';
 import {
   API_ROUTES,
+  orderId,
   DEFAULT_DAEMON_HOST,
   DEFAULT_DAEMON_PORT,
   MAX_ATTACHMENT_UPLOAD_BYTES,
@@ -13,6 +14,7 @@ import {
 import { openDaemonDatabase, type DaemonDatabase } from './db.js';
 import { AdvisorWatchdog } from './advisorWatchdog.js';
 import { DaemonHttpError } from './errors.js';
+import { WorkPlanService } from './orders/plans.js';
 import { GitManager } from './gitManager.js';
 import { Orchestrator } from './orchestrator.js';
 import { PatrolEngine } from './patrolEngine.js';
@@ -374,6 +376,8 @@ export async function startDaemonServer(
     },
   });
 
+  const nextSteps = new Set<Promise<void>>();
+  let closing = false;
   const gitManager = new GitManager(store, {
     onBoardUpdated: (workspaceId, reason, task) =>
       wsHub.broadcastBoardUpdated(workspaceId, reason, task),
@@ -385,6 +389,19 @@ export async function startDaemonServer(
     onTaskMerged: (workspaceId, task) => {
       ptyManager.clearActiveTaskForTaskId(workspaceId, task.id);
       ptyManager.cancelDeliveriesForTask(workspaceId, task.id, 'Task merged.', true);
+      const id = orderId(task);
+      if (!id || closing) return;
+      const follow = Promise.resolve().then(async () => {
+        const workspace = store.getWorkspace(workspaceId);
+        if (workspace && !closing) await new WorkPlanService(routeCtx).afterMerge(workspace, id);
+      }).catch(() => {
+        if (closing || !store.getWorkspace(workspaceId)) return;
+        const alert = store.createAlert({ workspaceId, taskId: task.id, kind: 'human_input_needed', severity: 'warning',
+          title: 'Check work plan after local merge',
+          message: 'The local merge is recorded. Check the next step and input version before continuing.' });
+        wsHub.broadcastAlert(workspaceId, alert);
+      }).finally(() => nextSteps.delete(follow));
+      nextSteps.add(follow);
     },
     shortTmpDirManager,
     worktreeSetupTimeoutMs: options.worktreeSetupTimeoutMs,
@@ -655,6 +672,8 @@ export async function startDaemonServer(
   let stopping: Promise<void> | undefined;
   function stop(): Promise<void> {
     return stopping ??= (async () => {
+      closing = true;
+      if (nextSteps.size) await Promise.allSettled(nextSteps);
       webAuth.clear();
       wsHub.stopTimersAndBatches();
       webhookNotifier.stop();

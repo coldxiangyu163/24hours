@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseWorkPlan } from '../src/workPlans.js';
 import { parseWorkOrder, validOrderPath } from '../src/orders.js';
 
 const order = {
@@ -36,5 +37,21 @@ it('pins metric definitions to protected controls outside the developer file lis
   for (const patch of [{ target: NaN }, { target: Infinity }, { key: 'a b' }, { comparison: 'weaker' }, { unit: '' },
     { testFiles: [] }, { testFiles: ['README.md'] }, { testFiles: ['../outside'] }, { command: 'date' }]) {
     expect(() => parse({ ...metric, ...patch })).toThrow();
+  }
+});
+
+it('sorts dependent work in stable order and rejects cycles, missing steps and unordered file ownership', () => {
+  const { schema: _, baseSha, executor, ...step } = order;
+  const a = { ...step, externalId: 'a', dependsOn: [] };
+  const b = { ...step, externalId: 'b', dependsOn: ['a'] };
+  const c = { ...step, externalId: 'c', dependsOn: ['b'] };
+  const plan = { schema: '24hours.plan.v1', goal: 'Deliver a release', externalId: 'release', executor, baseSha, steps: [c, b, a] };
+  const parsed = parseWorkPlan(plan);
+  expect(parsed.steps.map(s => s.externalId)).toEqual(['a', 'b', 'c']);
+  expect(parsed.autoAdvanceOnMerge).toBe(false);
+  expect(parseWorkPlan(parsed)).toEqual(parsed);
+  for (const steps of [[b], [a, a], [a, { ...b, dependsOn: [] }], [a, { ...b, dependsOn: ['b'] }],
+    [b, { ...a, dependsOn: ['b'] }], [{ ...a, baseSha }], [{ ...a, executor: 'another' }]]) {
+    expect(() => parseWorkPlan({ ...plan, steps })).toThrow();
   }
 });

@@ -258,6 +258,10 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback }: P
         <h3 id={title} className="whitespace-pre-wrap text-[1.0625rem] font-semibold leading-snug text-[var(--text-primary)]">
           {receipt?.goal ?? task.title}
         </h3>
+        {receipt?.plan && <div className="space-y-1 text-xs text-[var(--text-secondary)]" data-testid="order-plan">
+          <p>{t('order.planGoal')} · {receipt.plan.goal} <code className={caption}>{receipt.plan.externalId}</code></p>
+          {!!receipt.plan.dependsOn.length && <p className={quiet}>{t('order.predecessors')} · {receipt.plan.dependsOn.join(', ')}</p>}
+        </div>}
         {receipt && <div className={row + ' ' + quiet}>
           <span>{t('order.owner')} <strong className="font-medium text-[var(--text-secondary)]">{receipt.owner.name}</strong></span>
           <span aria-hidden>·</span><span>{t('order.attempt', { number: receipt.attempt, limit: receipt.maxAttempts })}</span>

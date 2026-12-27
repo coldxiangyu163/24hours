@@ -119,6 +119,9 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.metric.version': '输入版本',
   'order.metric.result': '实测结果',
 
+  'order.planGoal': '项目目标',
+  'order.predecessors': '依赖步骤',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

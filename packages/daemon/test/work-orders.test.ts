@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_ROUTES, ORDER_SCHEMA, type OrderReceipt, type WorkOrder } from '@24hours/shared';
 import { startDaemonServer } from '../src/server.js';
 
@@ -374,5 +374,108 @@ describe('bounded external work orders', () => {
     const result = (await f.action('submit', { attemptId: receipt.attemptId, headSha, summary: 'Changed', risks: [] }, f.first)).data;
     expect(result).toMatchObject({ status: 'unknown', actions: [], accepted: false, acceptance: [{ outcome: 'unknown' }] });
     expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(1);
+  });
+});
+
+async function setupPlan(autoAdvanceOnMerge = false) {
+  const f = await setup();
+  const { schema: _, executor, baseSha, ...item } = f.order;
+  const finish = { ...item, externalId: 'studio.finish', goal: 'Check the second change', dependsOn: [item.externalId] };
+  const plan = { schema: '24hours.plan.v1', executor, externalId: 'studio.plan', baseSha, autoAdvanceOnMerge,
+    goal: 'Deliver two changes in order', steps: [finish, { ...item, dependsOn: [] }] };
+  const collection = API_ROUTES.plans(f.ws.id), path = API_ROUTES.plan(f.ws.id, plan.externalId);
+  const approve = async () => {
+    const current = await f.show();
+    const checkout = await f.receive(current);
+    const headSha = commit(checkout, 'fixed');
+    const attemptId = current.attemptId;
+    const submitted = (await f.action('submit', { attemptId, headSha, summary: 'Fixed', risks: [] }, f.first)).data;
+    f.deliver(submitted.reviewers[0]!.delivery.id);
+    const accepted = (await f.action('review', { attemptId, headSha, summary: 'Verified', decision: 'approved' }, f.reviewer)).data;
+    expect(accepted.accepted).toBe(true);
+    expect(f.store.getOrder(finish.externalId)).toBeUndefined();
+    return { headSha, taskId: current.taskId };
+  };
+  const merge = async ({ headSha, taskId }: { headSha: string; taskId: string }) => {
+    const body = { strategy: 'squash', expectedHeadSha: headSha, expectedTargetBranch: 'main', expectedTargetSha: baseSha, confirmHumanApproval: true };
+    const result = await f.call(API_ROUTES.taskMerge(f.ws.id, taskId), body);
+    expect(result.status).toBe(200);
+    return git(f.repo, 'rev-parse', 'HEAD');
+  };
+  return { ...f, plan, finish, path, collection, approve, merge };
+}
+
+describe('work plan intake and advancement', () => {
+  it('checks without mutations, reserves the whole graph atomically and requires a confirmed parent merge', async () => {
+    const f = await setupPlan();
+    const preview = await f.call(f.collection + '/check', f.plan, f.first);
+    expect(preview.data).toMatchObject({ status: 'preview', steps: [{ status: 'eligible' }, { status: 'pending' }] });
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+    expect(f.store.listPlans(f.ws.id)).toHaveLength(0);
+    expect((await f.call(f.collection, f.plan, f.first)).status).toBe(403);
+    const imports = await Promise.all([f.call(f.collection, f.plan), f.call(f.collection, f.plan)]);
+    expect(imports.map(r => r.status).sort()).toEqual([200, 201]);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+    expect(f.store.listOrders(f.ws.id)).toHaveLength(1);
+    expect((await f.intake({ ...f.order, externalId: f.finish.externalId })).status).toBe(409);
+    const approved = await f.approve();
+    const next = { stepId: f.finish.externalId, baseSha: approved.headSha };
+    expect((await f.call(f.path + '/advance', next)).status).toBe(409);
+    const head = await f.merge(approved);
+    expect((await f.call(f.path)).data).toMatchObject({ status: 'ready', expectedBaseSha: head, nextStepId: f.finish.externalId });
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+    expect((await f.call(f.path + '/advance', { ...next, baseSha: f.plan.baseSha })).status).toBe(409);
+    const run = () => f.call(f.path + '/advance', { ...next, baseSha: head });
+    const results = await Promise.all([run(), run(), run()]);
+    expect(results.every(r => r.status === 200)).toBe(true);
+    const second = f.store.getOrder(f.finish.externalId)!;
+    expect(second.contract.baseSha).toBe(head);
+    expect(second.plan?.dependsOn).toEqual([f.order.externalId]);
+    expect(git(f.store.getTask(second.taskId)!.worktreePath!, 'rev-parse', 'HEAD')).toBe(head);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: second.taskId })).toBe(1);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
+  });
+
+  it('can start the exact next step once after local merge when the plan opts in', async () => {
+    const f = await setupPlan(true);
+    expect((await f.call(f.collection, f.plan)).status).toBe(201);
+    const parent = await f.approve();
+    const head = await f.merge(parent);
+    await vi.waitFor(() => expect(f.store.getOrder(f.finish.externalId)?.current.assignment).toBeTruthy(), { timeout: 4000 });
+    const repeated = await f.call(f.collection, f.plan);
+    expect(repeated.data).toMatchObject({ status: 'working', activeStepId: f.finish.externalId,
+      steps: [{ status: 'merged', mergedSha: head }, { status: 'dispatched', baseSha: head }] });
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: f.store.getOrder(f.finish.externalId)!.taskId })).toBe(1);
+  });
+
+  it('does not replay a paused merge or silently rebase onto unrelated changes', async () => {
+    const f = await setupPlan(true);
+    await f.call(f.collection, f.plan);
+    const approved = await f.approve();
+    expect((await f.call(f.path + '/pause', {})).data).toMatchObject({ paused: true, status: 'blocked' });
+    const head = await f.merge(approved);
+    expect((await f.call(f.path + '/resume', {})).data).toMatchObject({ paused: false, status: 'ready' });
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    const unrelated = commit(f.repo, 'another change', 'unrelated.txt');
+    expect((await f.call(f.path)).data).toMatchObject({ status: 'blocked', blockers: ['PLAN_TARGET_CHANGED'] });
+    for (const baseSha of [head, unrelated]) {
+      expect((await f.call(f.path + '/advance', { stepId: f.finish.externalId, baseSha })).status).toBe(409);
+    }
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+  });
+
+  it('rejects a plan with an invalid final check without reserving earlier steps or assigning work', async () => {
+    const f = await setupPlan();
+    const invalid = structuredClone(f.plan);
+    invalid.steps[0]!.acceptance[0]!.checkId = 'unknown';
+    expect((await f.call(f.collection, invalid)).status).toBe(400);
+    expect(f.store.planReservation(f.order.externalId)).toBeUndefined();
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+    await f.call(f.collection, f.plan);
+    expect((await f.call(f.collection, { ...f.plan, goal: 'Other' })).status).toBe(409);
+    const next = f.store.getWorkspace(f.ws.id)!;
+    f.store.updateWorkspace(f.ws.id, { maxReviewRounds: next.maxReviewRounds + 1 });
+    expect((await f.call(f.path)).data).toMatchObject({ blockers: expect.arrayContaining(['PLAN_POLICY_CHANGED']) });
   });
 });

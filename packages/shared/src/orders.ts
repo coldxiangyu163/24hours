@@ -106,6 +106,7 @@ export interface OrderReceipt {
   workspaceId: string;
   taskId: string;
   taskNumber: number;
+  plan?: { externalId: string; goal: string; dependsOn: string[] };
   goal: string;
   executor: '24hours';
   owner: OrderMember;

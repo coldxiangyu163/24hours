@@ -4819,6 +4819,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
   const receipt = {
     ...input, schema: '24hours.receipt.v1', attemptId, owner: { name: 'Dev', paneId: 'dev' }, workspaceId: 'ws',
     taskNumber: 12, attempt: 1, maxAttempts: 2, accepted: false, merged: false, delivery: { status: 'delivered' },
+    plan: { externalId: 'release', goal: 'Release', dependsOn: ['studio.start'] },
     measurements: [{ metric: { key: 'errors', unit: 'titles', comparison: 'at_most', target: 0 }, baseline: 4, candidate: 0, outcome: 'passed' }],
     status: 'dispatched', acceptance: [{ ...input.acceptance[0], outcome: 'unknown' }], reviewers: [], requirements: [],
     artifacts: [], risks: [], blockers: ['ORDER_NOT_RECEIVED'], next: 'await_acknowledgement', targetBranch: 'main',
@@ -4844,6 +4845,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect(calls[0]).toEqual({ path: '/api/workspaces/ws/orders', method: 'POST', body: input });
     const text = (await run('show', externalId)).output;
     expect(text).toContain('Delivery: delivered  Received: unconfirmed');
+    expect(text).toContain('Plan: release  Release  after studio.start');
     expect(text).toContain('Metric: errors 4 → 0 titles (≤ 0, passed)');
     expect(text).toContain('Acceptance: unconfirmed  Local merge: unconfirmed');
     expect(calls[1]).toMatchObject({ method: 'GET', path: '/api/workspaces/ws/orders/studio.7' });
@@ -4871,5 +4873,55 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect((await run('show', 'other')).code).toBe(1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('checks a plan without importing, pins its next step and rejects missing or stale IDs', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), '24h-cli-plan-'));
+  const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+  const baseSha = 'c'.repeat(40);
+  const externalId = 'studio.release';
+  const input = {
+    schema: '24hours.plan.v1', externalId, executor: '24hours', baseSha, goal: 'Ship a fix', autoAdvanceOnMerge: false,
+    steps: [{ externalId: 'studio.fix', dependsOn: [], goal: 'Fix a regression', allowedPaths: ['app.js'],
+      developerPaneId: 'dev', reviewerPaneIds: ['review'], acceptance: [{ id: 'a', description: 'Test passes', checkId: 'fix' }] }],
+  };
+  const run = async (...args: string[]) => {
+    const output: string[] = [];
+    const code = await runCli(['plans', ...args], {
+      env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'workspace' }, cwd,
+      stdout: s => output.push(s), stderr: s => output.push(s),
+      fetchImpl: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        calls.push({ method: init?.method ?? '', url: path, body: init?.body && JSON.parse(String(init.body)) });
+        return Response.json({ ...input, expectedBaseSha: baseSha, workspaceId: 'workspace',
+          schema: '24hours.plan-receipt.v1', blockers: [], status: path.endsWith('/check') ? 'preview' : 'ready',
+          targetBranch: 'main', nextStepId: input.steps[0]!.externalId, steps: [{ ...input.steps[0], status: 'eligible' }] });
+      },
+    });
+    return { code, text: output.join('\n') };
+  };
+  try {
+    writeFileSync(join(cwd, 'plan.json'), JSON.stringify(input));
+    const path = '/api/workspaces/workspace/plans';
+    expect(JSON.parse((await run('check', '--file', 'plan.json', '--json')).text).status).toBe('preview');
+    expect(calls.at(-1)).toEqual({ method: 'POST', url: path + '/check', body: input });
+    expect((await run('import', '--file', 'plan.json')).text).toContain('Next: studio.fix');
+    expect(calls.at(-1)?.url).toBe(path);
+    expect((await run('show', externalId)).text).toContain('manual advancement');
+    expect(calls.at(-1)?.method).toBe('GET');
+    for (const action of ['pause', 'resume']) {
+      expect((await run(action, externalId)).code).toBe(0);
+      expect(calls.at(-1)).toEqual({ method: 'POST', url: path + '/' + externalId + '/' + action, body: {} });
+    }
+    await run('advance', externalId, 'studio.fix', '--sha', baseSha);
+    expect(calls.at(-1)?.body).toEqual({ stepId: 'studio.fix', baseSha });
+    expect((await run('advance', externalId, 'studio.fix')).code).toBe(2);
+    expect((await run('advance', externalId, 'studio.fix', '--sha', 'main')).code).toBe(2);
+    expect((await run('check', '--file', 'plan.json', '--force')).code).toBe(2);
+    expect(calls).toHaveLength(6);
+    expect((await run('show', 'another-plan')).code).toBe(1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,5 @@
 import type {
-  OrderCompletion, OrderFile, OrderMeasurement, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder,
+  OrderCompletion, OrderFile, OrderMeasurement, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder, WorkPlan,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import type { StoreContext } from '../context.js';
@@ -29,6 +29,7 @@ export interface OrderRecord {
   taskId: string;
   taskNumber: number;
   contract: WorkOrder;
+  plan?: OrderReceipt['plan'];
   reviewers: OrderMember[];
   targetBranch: string;
   policy: string;
@@ -68,6 +69,10 @@ export function createOrder(ctx: StoreContext, seed: OrderSeed) {
     const { contract, workspaceId } = seed;
     const found = findOrder(ctx, contract.externalId);
     if (found) return { record: matchOrder(found, workspaceId, contract), created: false };
+    const reservation = planReservation(ctx, contract.externalId);
+    if (reservation !== seed.plan?.externalId || reservation && findPlan(ctx, reservation)?.paused) {
+      throw new DaemonHttpError(409, 'ORDER_RESERVED', 'This business ID belongs to a plan. Inspect its current step.');
+    }
     const scope = contract.allowedPaths.join(', ');
     const criteria = contract.acceptance.map(c => '- ' + c.id + ' [' + c.checkId + '] ' + c.description);
     const { task } = createTaskOnce(ctx, workspaceId, {
@@ -92,4 +97,53 @@ export function saveOrder(ctx: StoreContext, record: OrderRecord) {
     .run(revision, JSON.stringify({ ...record, revision }), record.contract.externalId, record.workspaceId, record.taskId, record.revision);
   if (!result.changes) throw new DaemonHttpError(409, 'ORDER_CHANGED', 'The work order changed. Read its latest receipt.');
   record.revision = revision;
+}
+
+export interface PlanRecord {
+  workspaceId: string;
+  contract: WorkPlan;
+  targetBranch: string;
+  policy: string;
+  paused: boolean;
+}
+
+export function planReservation(ctx: StoreContext, id: string) {
+  return ctx.stmt('SELECT plan_id FROM work_plan_ids WHERE reserved_id = ?').get(id)?.plan_id as string | undefined;
+}
+
+function decodePlan(row: { record_json?: unknown; paused?: unknown } | undefined): PlanRecord | undefined {
+  return row && { ...JSON.parse(String(row.record_json)), paused: Boolean(row.paused) };
+}
+
+export function findPlan(ctx: StoreContext, id: string) {
+  return decodePlan(ctx.stmt('SELECT record_json, paused FROM work_plans WHERE external_id = ?').get(id));
+}
+
+export function listPlans(ctx: StoreContext, workspaceId: string) {
+  return ctx.stmt('SELECT record_json, paused FROM work_plans WHERE workspace_id = ? ORDER BY rowid DESC')
+    .all(workspaceId).map(row => decodePlan(row)!);
+}
+
+export function matchPlan(previous: PlanRecord, workspaceId: string, contract: WorkPlan) {
+  if (workspaceId !== previous.workspaceId || JSON.stringify(previous.contract) !== JSON.stringify(contract)) {
+    throw new DaemonHttpError(409, 'PLAN_CONFLICT', 'A different plan already owns this business ID.');
+  }
+  return previous;
+}
+
+export function reservePlan(ctx: StoreContext, record: PlanRecord) {
+  return ctx.runInTransaction(() => {
+    const { workspaceId, contract } = record;
+    const existing = findPlan(ctx, contract.externalId);
+    if (existing) return { record: matchPlan(existing, workspaceId, contract), created: false };
+    ctx.stmt('INSERT INTO work_plans(external_id, workspace_id, record_json) VALUES (?, ?, ?)')
+      .run(contract.externalId, workspaceId, JSON.stringify(record));
+    for (const id of [contract.externalId, ...contract.steps.map(s => s.externalId)]) {
+      if (findOrder(ctx, id) || planReservation(ctx, id)) {
+        throw new DaemonHttpError(409, 'PLAN_ID_RESERVED', 'A plan or existing order already owns ' + id + '.');
+      }
+      ctx.stmt('INSERT INTO work_plan_ids(reserved_id, plan_id) VALUES (?, ?)').run(id, contract.externalId);
+    }
+    return { record, created: true };
+  });
 }

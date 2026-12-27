@@ -35,6 +35,12 @@ An assignment containing a business ID and an attempt ID belongs to the orders w
 
 - An optional criterion `metric` requires a real control run before the first assignment. Use a mandatory configured check that prints one `24H_METRIC <key> <number>` line on stdout. Keep its listed `testFiles` outside `allowedPaths`. The receipt shows the actual baseline, candidate, target and Git blobs. A missing, ambiguous or truncated signal cannot pass. A passing control means the issue was not reproduced and no developer receives it.
 
+## Bounded development plans
+
+For a long-term goal, the lead or Advisor can propose a `24hours.plan.v1` file. Give each step one verifiable outcome, one developer, independent review, an explicit file list and its own mandatory check IDs. Use `dependsOn` to name prerequisite business IDs. Set it to `[]` on root steps. Use `24h plans check --file plan.json --json` to validate without reserving IDs, creating tasks, starting panes or running checks. Flag shared files without dependencies, unverifiable outcomes and circular dependencies for revision.
+
+Only external intake can authorize `24h plans import --file plan.json`. One step runs at a time. Use `24h plans show <plan-id> --json` for the latest state and `24h orders show <step-id> --json` for evidence. With manual advancement, use `24h plans advance <plan-id> <nextStepId> --sha <expectedBaseSha>` exactly as advertised. A confirmed local merge supplies the next input. Never guess this SHA from a candidate or force a stale target. Automatic advancement requires explicit `autoAdvanceOnMerge: true` at intake. `24h plans pause <plan-id>` stops new steps while current work remains intact. `24h plans resume <plan-id>` lifts the pause without replaying work. Inspect the result and explicitly advance any eligible step.
+
 ## Role Playbooks
 
 ### Shared Review Boundary & Anti-Overengineering Rules

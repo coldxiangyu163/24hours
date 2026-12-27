@@ -149,7 +149,7 @@ export async function readOrderReceipt(
   }
   return {
     schema: RECEIPT_SCHEMA, revision: record.revision, observedAt: new Date().toISOString(), actions,
-    externalId: contract.externalId, taskId, taskNumber: record.taskNumber, workspaceId,
+    externalId: contract.externalId, plan: record.plan, taskId, taskNumber: record.taskNumber, workspaceId,
     goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
     attempt: record.history.length + 1, maxAttempts: record.maxAttempts,
     baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,

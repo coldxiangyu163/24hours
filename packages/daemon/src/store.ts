@@ -917,6 +917,14 @@ export class DaemonStore {
     return tasksHandoffs.addTaskEvent(this.ctx, input);
   }
 
+  getPlan(id: string) { return orders.findPlan(this.ctx, id); }
+  listPlans(workspaceId: string) { return orders.listPlans(this.ctx, workspaceId); }
+  reservePlan(record: orders.PlanRecord) { return orders.reservePlan(this.ctx, record); }
+  planReservation(id: string) { return orders.planReservation(this.ctx, id); }
+  setPlanPaused(id: string, paused: boolean) {
+    this.stmt('UPDATE work_plans SET paused = ? WHERE external_id = ?').run(+paused, id);
+  }
+
   getOrder(externalId: string) { return orders.findOrder(this.ctx, externalId); }
   listOrders(workspaceId: string) { return orders.listOrders(this.ctx, workspaceId); }
   createOrder(seed: orders.OrderSeed) { return orders.createOrder(this.ctx, seed); }

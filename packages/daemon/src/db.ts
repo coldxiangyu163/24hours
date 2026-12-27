@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 29 as const;
+export const LATEST_SCHEMA_VERSION = 30 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -769,6 +769,21 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       );
       CREATE INDEX IF NOT EXISTS idx_work_orders_workspace ON work_orders(workspace_id);`);
     },
+  },
+  {
+    version: 30,
+    name: 'work_plans',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS work_plans (
+      external_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      record_json TEXT NOT NULL,
+      paused INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_plans_workspace ON work_plans(workspace_id);
+    CREATE TABLE IF NOT EXISTS work_plan_ids (
+      reserved_id TEXT PRIMARY KEY,
+      plan_id TEXT NOT NULL REFERENCES work_plans(external_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;`),
   },
 ];
 

@@ -10,6 +10,8 @@ function summary(order: OrderReceipt) {
   return [
     order.externalId + '  #' + order.taskNumber + '  ' + order.status + '  ' + order.attempt + '/' + order.maxAttempts,
     order.goal,
+    ...(order.plan ? ['Plan: ' + order.plan.externalId + '  ' + order.plan.goal +
+      (order.plan.dependsOn.length ? '  after ' + order.plan.dependsOn.join(', ') : '')] : []),
     'Owner: ' + order.owner.name + ' (' + order.owner.paneId + ')  Attempt: ' + order.attemptId,
     'Delivery: ' + order.delivery.status + '  Received: ' + (order.receivedAt ?? 'unconfirmed'),
     'Base: ' + order.targetBranch + ' @ ' + order.baseSha,
