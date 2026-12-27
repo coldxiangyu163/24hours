@@ -16,6 +16,7 @@ import type * as NodePty from 'node-pty';
 import type { EnsureCliShimResult } from '@24hours/cli/install';
 import {
   BRACKETED_PASTE,
+  orderId,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
   SHELL_PROMPT_REJECTED,
@@ -4111,6 +4112,16 @@ export class PtyManager {
     const task = this.store.getTaskInWorkspace(session.workspaceId, pending.taskId);
     if (!task || task.archived || task.status === 'done' || task.mergedSha || task.worktreePath !== context.worktreePath ||
         task.branchName !== context.branchName) return 'The task or its checkout changed before delivery.';
+    if (pending.explicitReceipt) {
+      const id = orderId(task);
+      const record = id && this.store.getOrder(id);
+      const pane = this.store.getPaneInWorkspace(session.workspaceId, session.paneId);
+      const signature = pane && computePaneStartupConfigSignature(pane);
+      if (!record || record.taskId !== task.id || !signature || record.memberSignatures?.[session.paneId] !== signature ||
+          session.launchedConfigSignature !== signature) {
+        return 'The approved work order client changed before delivery. Check its configuration.';
+      }
+    }
     const path = context.worktreePath;
     if (!path || !context.align) return;
     if (this.findReservedWorktree(path) !== undefined) return 'Worktree is being removed.';

@@ -17,3 +17,4 @@ export * from './userFeedback.js';
 export * from './attention.js';
 export * from './orders.js';
 export * from './workPlans.js';
+export * from './resources.js';

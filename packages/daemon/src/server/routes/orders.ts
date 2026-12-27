@@ -1,5 +1,6 @@
 import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
+import { editResource, resourceReport } from '../../orders/resources.js';
 import { WorkPlanService } from '../../orders/plans.js';
 import { WorkOrderService } from '../../orders/service.js';
 import type { DaemonRouteContext, WorkspaceRouteContext } from '../context.js';
@@ -7,8 +8,22 @@ import { readJsonBody, sendJson } from '../webUiAuth.js';
 
 export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, request: WorkspaceRouteContext) {
   const { req, res, parts, method, workspace, noStoreHeaders } = request;
-  if (parts[3] !== 'orders' && parts[3] !== 'plans') return false;
+  if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources') return false;
   const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
+  if (parts[3] === 'resources') {
+    if (method === 'GET' && parts.length === 4) {
+      const values = request.url.searchParams;
+      sendJson(res, 200, resourceReport(ctx, workspace, values.getAll('skill'), values.get('channel') ?? undefined), noStoreHeaders);
+      return true;
+    }
+    if (method === 'PATCH' && parts.length === 5 && validOrderId(parts[4])) {
+      if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake may update reported capacity.');
+      const profile = editResource(ctx, workspace, parts[4], await readJsonBody(req));
+      sendJson(res, 200, { workspaceId: workspace.id, paneId: parts[4], profile }, noStoreHeaders);
+      return true;
+    }
+    return false;
+  }
   if (parts[3] === 'plans') {
     const plan = new WorkPlanService(ctx);
     const id = parts[4];

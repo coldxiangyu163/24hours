@@ -6,7 +6,7 @@ import { verificationPolicy, type GitManager } from '../gitManager.js';
 import type { DaemonStore } from '../store.js';
 import type { OrderRecord } from '../store/domains/orders.js';
 import { measurementsPassed } from './measurements.js';
-import { orderBlockers, orderPolicyCurrent, orderTransport, orderVotes } from './evidence.js';
+import { orderBlockers, orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes } from './evidence.js';
 
 function classify(
   record: OrderRecord, receipt: Pick<OrderReceipt, 'delivery' | 'blockers' | 'accepted' | 'merged' | 'reviewers'>,
@@ -61,6 +61,8 @@ export async function readOrderReceipt(
   else if (!merged && store.pendingMerges(workspaceId, taskId).length) blockers.add('MERGE_FINALIZATION_PENDING');
   else if (!merged) {
     if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
+    if (!orderMemberMatches(record, workspace, current.owner, 'dev')) blockers.add('ORDER_OWNER_CHANGED');
+    if (record.reviewers.some(m => !orderMemberMatches(record, workspace, m, 'review'))) blockers.add('ORDER_REVIEWER_CHANGED');
     if (!orderPolicyCurrent(record, workspace, verificationPolicy(workspace))) blockers.add('ORDER_POLICY_CHANGED');
     if (current.phase === 'waiting') {
       try {

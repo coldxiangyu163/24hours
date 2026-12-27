@@ -3,6 +3,7 @@ import {
   PLAN_RECEIPT_SCHEMA, parseWorkPlan, stepOrder, type PlanReceipt, type WorkPlan, type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
+import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { verificationPolicy } from '../gitManager.js';
 import { matchPlan, type PlanRecord } from '../store/domains/orders.js';
 import { WorkOrderService, type Services } from './service.js';
@@ -10,7 +11,7 @@ import { WorkOrderService, type Services } from './service.js';
 function planPolicy(ws: WorkspaceConfig, plan: WorkPlan) {
   const participants = new Set(plan.steps.flatMap(s => [s.developerPaneId, ...s.reviewerPaneIds]));
   const team = ws.panes.filter(p => participants.has(p.id) || p.role === 'review').map(p =>
-    [p.id, p.role, p.adapterId, p.model, p.command, p.args, p.permissionScope, p.autoApprove, p.cwd, p.env])
+    [p.id, computePaneStartupConfigSignature(p)])
     .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return createHash('sha256').update(JSON.stringify([
     ws.repoPath, ws.defaultBranch, ws.worktreeEnabled, ws.repoConfigTrusted, ws.worktreeSetupCommand, ws.worktreeLinkPaths,

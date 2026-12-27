@@ -7,7 +7,8 @@ import { newId } from '../execUtil.js';
 import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
 import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
-import { orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
+import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
+import { orderMemberMatches, orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
 import { readOrderReceipt } from './receipt.js';
 
@@ -116,7 +117,11 @@ export class WorkOrderService {
     if (this.ctx.store.getWorkspace(ws.id)?.updatedAt !== ws.updatedAt) {
       conflict('ORDER_WORKSPACE_CHANGED', 'Read the current workspace before importing.');
     }
+    const members = new Set([owner.paneId, ...reviewers.map(p => p.paneId)]);
+    const memberSignatures = Object.fromEntries(ws.panes.filter(p => members.has(p.id))
+      .map(p => [p.id, computePaneStartupConfigSignature(p)]));
     const created = this.ctx.store.createOrder({
+      memberSignatures,
       workspaceId: ws.id, contract, plan, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
       repoPath: ws.repoPath, reviewMode: ws.reviewMode ?? 'single', maxAttempts: ws.maxReviewRounds, current: newAttempt(owner),
     });
@@ -149,6 +154,12 @@ export class WorkOrderService {
       if (action === 'start' && onlyKeys(raw, ['attemptId'])) {
         if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
         return;
+      }
+      if (action !== 'retry' && !orderMemberMatches(order, live, current.owner, 'dev')) {
+        conflict('ORDER_OWNER_CHANGED', 'The developer configuration changed.');
+      }
+      if (order.reviewers.some(p => !orderMemberMatches(order, live, p, 'review'))) {
+        conflict('ORDER_REVIEWER_CHANGED', 'A reviewer configuration changed.');
       }
       if (action === 'retry-review') {
         if (!onlyKeys(raw, ['attemptId', 'handoffId']) || !validOrderId(raw.handoffId)) return invalid('Specify the withdrawn review handoff.');
@@ -329,7 +340,7 @@ export class WorkOrderService {
     const headSha = current.submission!.headSha;
     const live = this.ctx.store.getWorkspace(ws.id);
     if (!live || !orderPolicyCurrent(order, live, verificationPolicy(live)) || live.defaultBranch !== order.targetBranch ||
-        member(live, reviewer.paneId, 'review').adapterId !== reviewer.adapterId) {
+        !orderMemberMatches(order, live, reviewer, 'review')) {
       conflict('ORDER_REVIEWER_CHANGED', 'The workspace or assigned reviewer changed.');
     }
     const previous = current.requests[reviewer.paneId];
@@ -418,6 +429,10 @@ export class WorkOrderService {
       ...(current.verification ? { verification: current.verification } : {}),
       reviewers: receipt.reviewers, measurements: current.measurements,
     });
+    if (owner.paneId === current.owner.paneId && !orderMemberMatches(order, ws, owner, 'dev')) {
+      conflict('ORDER_OWNER_CHANGED', 'Confirm a different developer or restore the original client.');
+    }
+    order.memberSignatures[owner.paneId] = computePaneStartupConfigSignature(ws.panes.find(p => p.id === owner.paneId)!);
     order.current = newAttempt(owner);
     const updated = this.ctx.store.updateTaskWith(ws.id, task.id, {
       status: 'inbox', assignedPaneId: null, verifiedSha: null, reviewedSha: null,

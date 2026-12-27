@@ -81,3 +81,21 @@ Use [plan.json](./plan.json) to specify the goal, starting revision, prerequisit
 The server reserves all business IDs together and sorts steps in dependency order. A repeated file must have an explicit predecessor. Work on a local target stays serial even across independent steps. A signed-off candidate alone cannot start a dependent task. After a local merge, read `nextStepId` and `expectedBaseSha`. Supply both to `24h plans advance <plan-id> <next-step-id> --sha <expected-base-sha>`. With squash or merge commits the resulting target SHA can differ from the reviewed candidate.
 
 Set `autoAdvanceOnMerge` to true only to authorize the immediate next step after each matching local merge. This never authorizes merging, changing providers or rerunning a lost operation. Use `24h plans pause <plan-id>` to block new steps. Resuming with `24h plans resume <plan-id>` or restarting the daemon never replays missed events. A changed target, team or check policy requires inspection.
+
+## Read local team capacity
+
+`24h resources --skill-tag ui --skill-tag typescript --channel personal --json` filters advice by all requested skills and the explicitly named billing boundary. An omitted channel means the report can show members from multiple channels. It does not authorize switching. No candidate is recommended when none qualifies.
+
+To set a pane's local profile, first read its current revision and adapter using `24h resources --json`. Use `24h resources profile <pane-id> --file profile.json` from the external terminal with a complete replacement such as the following. Replace the example values before use.
+
+```json
+{
+  "expectedRevision": 0,
+  "adapterId": "pi",
+  "skills": ["ui", "typescript"],
+  "channel": "personal",
+  "quota": { "remaining": 3, "resetsAt": "2030-01-01T00:00:00Z" }
+}
+```
+
+The optional quota is an operator's observation at a point in time. No provider is queried. A report of zero or an expired observation excludes that pane from recommendations until refreshed. Without a quota the status is unknown. No fixed cap is imposed. Editing startup settings invalidates the old profile. The service excludes busy, disconnected, blocked and already assigned panes. For equally available developers, it compares returns among completed attempts in the last 50 orders with one prior success and one prior return for small samples. Reviewers are never ranked by approval rate. Recommendations never move an assignment or select a different model.

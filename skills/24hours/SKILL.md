@@ -41,6 +41,12 @@ For a long-term goal, the lead or Advisor can propose a `24hours.plan.v1` file. 
 
 Only external intake can authorize `24h plans import --file plan.json`. One step runs at a time. Use `24h plans show <plan-id> --json` for the latest state and `24h orders show <step-id> --json` for evidence. With manual advancement, use `24h plans advance <plan-id> <nextStepId> --sha <expectedBaseSha>` exactly as advertised. A confirmed local merge supplies the next input. Never guess this SHA from a candidate or force a stale target. Automatic advancement requires explicit `autoAdvanceOnMerge: true` at intake. `24h plans pause <plan-id>` stops new steps while current work remains intact. `24h plans resume <plan-id>` lifts the pause without replaying work. Inspect the result and explicitly advance any eligible step.
 
+## Team availability
+
+Use `24h resources --skill-tag typescript --skill-tag ui --channel personal --json` for advice. Tags and channel are optional. Require all requested tags, inspect exclusion reasons, active and queued work, reported availability and returns among recent submissions. Reviewers are never penalized for rejecting deficient work. The report reads local state only. It neither starts panes nor chooses another model, account or billing channel. Never substitute a provider without authorization. Omit a choice when no candidate qualifies. Unknown capacity is not a fresh quota report.
+
+Only external intake may set a profile with `24h resources profile <pane-id> --file profile.json`. Replace the whole profile with `expectedRevision`, `adapterId`, `skills` and optional `channel` and `quota` fields. Quota has the reported nonnegative `remaining` and UTC `resetsAt`. Use non-secret labels. Never put tokens or credentials into the profile. Check again after any change. An exhausted, expired or outdated profile is excluded until updated. No universal daily cap is assumed.
+
 ## Role Playbooks
 
 ### Shared Review Boundary & Anti-Overengineering Rules

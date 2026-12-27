@@ -4925,3 +4925,41 @@ it('checks a plan without importing, pins its next step and rejects missing or s
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it('reads staffing advice with repeated skills and edits only the specified profile revision', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), '24h-profile-'));
+  const changes: string[] = [];
+  const run = async (...args: string[]) => {
+    const lines: string[] = [];
+    const code = await runCli(['resources', ...args], {
+      cwd, env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'w' },
+      stdout: s => lines.push(s), stderr: s => lines.push(s),
+      fetchImpl: async (url, init) => {
+        const req = new URL(String(url));
+        changes.push(init?.method + ' ' + req.pathname + req.search);
+        if (init?.method === 'PATCH') {
+          expect(JSON.parse(String(init.body))).toEqual({ adapterId: 'pi', expectedRevision: 2, skills: ['ui'] });
+          return Response.json({ workspaceId: 'w', paneId: 'p', profile: { revision: 3 } });
+        }
+        return Response.json({ workspaceId: 'w', observedAt: 'now', recommended: { dev: 'p' },
+          members: [{ paneId: 'p', name: 'Kai', role: 'dev', adapterId: 'pi', status: 'idle',
+            assigned: 0, queued: 0, capacity: 'unknown', completed: 4, rework: 1, blockers: [],
+            profile: { revision: 2, skills: ['ui'] } }] });
+      },
+    });
+    return { code, text: lines.join('\n') };
+  };
+  try {
+    writeFileSync(join(cwd, 'profile.json'), JSON.stringify({ expectedRevision: 2, adapterId: 'pi', skills: ['UI'] }));
+    const advice = await run('--skill-tag', 'ui', '--skill-tag', 'debug', '--channel', 'personal');
+    expect(advice.text).toContain('* Kai (p)');
+    expect(advice.text).toContain('returns 1/4');
+    expect((await run('profile', 'p', '--file', 'profile.json')).text).toContain('profile revision 3');
+    expect((await run('profile', 'p')).code).toBe(2);
+    expect((await run('--force')).code).toBe(2);
+    expect(changes).toEqual(['GET /api/workspaces/w/resources?skill=ui&skill=debug&channel=personal',
+      'PATCH /api/workspaces/w/resources/p']);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

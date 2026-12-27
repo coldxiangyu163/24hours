@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type OrderReceipt, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type OrderReceipt, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -61,14 +62,14 @@ async function setup(dual = false, measureSource?: string) {
     key: 'incorrect', unit: 'titles', comparison: 'at_most', target: 0, testFiles: ['measure.cjs'],
   };
   const path = API_ROUTES.order(ws.id, order.externalId);
-  async function call(url: string, body?: unknown, actor?: string, method = body ? 'POST' : 'GET') {
+  async function call<T = OrderReceipt>(url: string, body?: unknown, actor?: string, method = body ? 'POST' : 'GET') {
     const response = await fetch(daemon.url + url, {
       method, headers: { 'Content-Type': 'application/json', ...(actor ? {
         'X-Pane-Id': actor, 'X-Hook-Token': ptyManager.getPaneHookToken(actor) ?? 'invalid',
       } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    return { status: response.status, data: await response.json() as OrderReceipt & { error?: { code: string } } };
+    return { status: response.status, data: await response.json() as T & { error?: { code: string } } };
   }
   const intake = (body: unknown = order) => call(API_ROUTES.orders(ws.id), body);
   const action = (name: string, body: unknown, actor?: string) => call(path + '/' + name, body, actor);
@@ -477,5 +478,71 @@ describe('work plan intake and advancement', () => {
     const next = f.store.getWorkspace(f.ws.id)!;
     f.store.updateWorkspace(f.ws.id, { maxReviewRounds: next.maxReviewRounds + 1 });
     expect((await f.call(f.path)).data).toMatchObject({ blockers: expect.arrayContaining(['PLAN_POLICY_CHANGED']) });
+  });
+});
+
+describe('team and capacity advice', () => {
+  it('compares eligible members, preserves billing boundaries, expires stale reports and never starts a pane', async () => {
+    const f = await setup();
+    const { ws, first, second, reviewer, daemon, store } = f;
+    const ends = new Date(Date.now() + 3600_000).toISOString();
+    const url = API_ROUTES.resources(ws.id);
+    const read = async (filter = '') => (await f.call<ResourceReport>(url + filter)).data;
+    const set = (id: string, attrs: Record<string, unknown>, actor?: string) => f.call(API_ROUTES.resource(ws.id, id), {
+      expectedRevision: 0, adapterId: 'pi', skills: ['UI', 'debug', 'ui'], channel: 'personal', ...attrs,
+    }, actor, 'PATCH');
+    expect((await read()).recommended).toEqual({});
+    expect((await set(first, {}, first)).status).toBe(403);
+    expect((await set(first, { command: 'unexpected' })).status).toBe(400);
+    expect((await set(first, { quota: { remaining: 0, resetsAt: ends } })).status).toBe(200);
+    expect((await set(first, {})).status).toBe(409);
+    await set(second, { quota: { remaining: 3, resetsAt: ends } });
+    await set(reviewer, { channel: 'work' });
+    for (const id of [first, second, reviewer]) daemon.ptyManager.handleHookEvent({ workspaceId: ws.id, paneId: id, event: 'SessionStart' });
+    const report = await read('?skill=UI&skill=debug&channel=personal');
+    expect(report.recommended).toEqual({ dev: second });
+    expect(report.members.find(p => p.paneId === first)).toMatchObject({ capacity: 'exhausted', blockers: ['exhausted'] });
+    expect(report.members.find(p => p.paneId === reviewer)?.blockers).toContain('channel');
+    expect((await read('?skill=unlisted')).recommended).toEqual({});
+    const expired = resourceReport(daemon, store.getWorkspace(ws.id)!, [], 'personal', Date.parse(ends));
+    expect(expired.recommended).toEqual({});
+    expect(expired.members.find(p => p.paneId === second)?.capacity).toBe('expired');
+    daemon.ptyManager.handleHookEvent({ workspaceId: ws.id, paneId: second, event: 'UserPromptSubmit' });
+    expect((await read()).members.find(p => p.paneId === second)?.blockers).toContain('busy');
+    store.updatePane(ws.id, second, { env: { PRIVATE: 'unexpected-secret' }, command: 'private-runner' });
+    const after = await read();
+    expect(after.members.find(p => p.paneId === second)?.profile).toEqual({ revision: 1, outdated: true, skills: [] });
+    expect(JSON.stringify(after)).not.toMatch(/unexpected-secret|private-runner/);
+    expect(daemon.ptyManager.isPaneRunning(first)).toBe(false);
+    expect(store.listTasks(ws.id)).toHaveLength(0);
+    expect(store.countHandoffs(ws.id, {})).toBe(0);
+  });
+
+  it('uses actual completed attempts for rework history without counting a transport failure as a bad submission', async () => {
+    const f = await setup();
+    const current = (await f.intake()).data;
+    const checkout = await f.receive(current);
+    const sha = commit(checkout, 'broken');
+    await f.action('submit', { attemptId: current.attemptId, headSha: sha, summary: 'Change', risks: [] }, f.first);
+    const request = { attemptId: current.attemptId, developerPaneId: f.second, reason: 'Fix failing check' };
+    const replacement = (await f.action('retry', request)).data;
+    f.daemon.ptyManager.withdrawQueuedHandoff(f.ws.id, f.second, replacement.delivery.id!);
+    f.store.updateTask(f.ws.id, current.taskId, { archived: true });
+    for (const id of [f.first, f.second]) f.daemon.ptyManager.handleHookEvent({ workspaceId: f.ws.id, paneId: id, event: 'SessionStart' });
+    const result = resourceReport(f.daemon, f.store.getWorkspace(f.ws.id)!);
+    expect(result.members.find(m => m.paneId === f.first)).toMatchObject({ completed: 1, rework: 1 });
+    expect(result.members.find(m => m.paneId === f.second)).toMatchObject({ completed: 0, rework: 0 });
+    expect(result.recommended.dev).toBe(f.second);
+  });
+
+  it('rejects late receipts after a model change with the same role and adapter', async () => {
+    const f = await setup();
+    const original = (await f.intake()).data;
+    f.deliver(original.delivery.id);
+    f.store.updatePane(f.ws.id, f.first, { model: 'different-provider-model' });
+    const res = await f.action('ack', { attemptId: original.attemptId }, f.first);
+    expect(res.status).toBe(409);
+    expect(res.data.error?.code).toBe('ORDER_OWNER_CHANGED');
+    expect(await f.show()).toMatchObject({ status: 'blocked', accepted: false });
   });
 });

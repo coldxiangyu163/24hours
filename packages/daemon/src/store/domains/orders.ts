@@ -31,6 +31,8 @@ export interface OrderRecord {
   contract: WorkOrder;
   plan?: OrderReceipt['plan'];
   reviewers: OrderMember[];
+  /** Server-only fingerprints of the actual clients authorized for this order. */
+  memberSignatures: Record<string, string>;
   targetBranch: string;
   policy: string;
   baseline?: OrderMeasurement[];
@@ -52,9 +54,9 @@ export function findOrder(ctx: StoreContext, externalId: string) {
   return decode(ctx.stmt('SELECT record_json FROM work_orders WHERE external_id = ?').get(externalId));
 }
 
-export function listOrders(ctx: StoreContext, workspaceId: string) {
-  return ctx.stmt('SELECT record_json FROM work_orders WHERE workspace_id = ? ORDER BY rowid DESC')
-    .all(workspaceId).map(row => decode(row)!);
+export function listOrders(ctx: StoreContext, workspaceId: string, limit = -1) {
+  return ctx.stmt('SELECT record_json FROM work_orders WHERE workspace_id = ? ORDER BY rowid DESC LIMIT ?')
+    .all(workspaceId, limit).map(row => decode(row)!);
 }
 
 export function matchOrder(order: OrderRecord, workspaceId: string, request: WorkOrder) {

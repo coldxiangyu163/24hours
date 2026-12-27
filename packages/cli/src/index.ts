@@ -27,6 +27,7 @@ import {
   handleStatusCommand,
 } from './commands/panes.js';
 import { handleAlertsCommand, handlePatrolsCommand } from './commands/patrolsAlerts.js';
+import { handleResourcesCommand } from './commands/resources.js';
 import { handlePlansCommand } from './commands/plans.js';
 import { handleOrdersCommand } from './commands/orders.js';
 import { handleTasksCommand } from './commands/tasks.js';
@@ -201,6 +202,8 @@ export async function runCli(
         return await handleHandoffCommand(ctx);
       case 'escalate':
         return await handleEscalateCommand(ctx);
+      case 'resources':
+        return await handleResourcesCommand(ctx);
       case 'plans':
         return await handlePlansCommand(ctx);
       case 'orders':

@@ -917,6 +917,19 @@ export class DaemonStore {
     return tasksHandoffs.addTaskEvent(this.ctx, input);
   }
 
+  getResourceProfile(paneId: string, signature: string): import('@24hours/shared').ResourceProfile {
+    const row = this.stmt('SELECT signature, profile_json FROM delivery_profiles WHERE pane_id = ?').get(paneId);
+    if (!row) return { revision: 0, skills: [] };
+    const profile = JSON.parse(String(row.profile_json));
+    return signature === row.signature ? profile : { revision: profile.revision, skills: [], outdated: true };
+  }
+
+  saveResourceProfile(paneId: string, signature: string, profile: import('@24hours/shared').ResourceProfile) {
+    this.stmt(`INSERT INTO delivery_profiles(pane_id, signature, profile_json) VALUES(?, ?, ?)
+      ON CONFLICT(pane_id) DO UPDATE SET signature = excluded.signature, profile_json = excluded.profile_json`)
+      .run(paneId, signature, JSON.stringify(profile));
+  }
+
   getPlan(id: string) { return orders.findPlan(this.ctx, id); }
   listPlans(workspaceId: string) { return orders.listPlans(this.ctx, workspaceId); }
   reservePlan(record: orders.PlanRecord) { return orders.reservePlan(this.ctx, record); }
@@ -926,6 +939,13 @@ export class DaemonStore {
   }
 
   getOrder(externalId: string) { return orders.findOrder(this.ctx, externalId); }
+  recentOrders(workspaceId: string, limit: number) { return orders.listOrders(this.ctx, workspaceId, limit); }
+  assignedWorkload(workspaceId: string) {
+    const rows = this.stmt(`SELECT assigned_pane_id AS id, count(*) AS count FROM tasks
+      WHERE workspace_id = ? AND archived = 0 AND assigned_pane_id IS NOT NULL AND status IN ('active', 'review')
+      GROUP BY assigned_pane_id`).all(workspaceId);
+    return new Map(rows.map(row => [String(row.id), Number(row.count)]));
+  }
   listOrders(workspaceId: string) { return orders.listOrders(this.ctx, workspaceId); }
   createOrder(seed: orders.OrderSeed) { return orders.createOrder(this.ctx, seed); }
   saveOrder(order: orders.OrderRecord) { orders.saveOrder(this.ctx, order); }

@@ -2,9 +2,16 @@ import {
   getUnresolvedUserRequirementFeedback, latestReviewerVerdict, orderId,
   type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
 } from '@24hours/shared';
+import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { measurementsPassed } from './measurements.js';
 import type { DaemonStore } from '../store.js';
 import type { OrderRecord } from '../store/domains/orders.js';
+
+export function orderMemberMatches(record: OrderRecord, workspace: WorkspaceConfig, member: OrderMember, role: 'dev' | 'review') {
+  const pane = workspace.panes.find(p => p.id === member.paneId && p.role === role &&
+    p.adapterId === member.adapterId && p.adapterId !== 'shell');
+  return !!pane && record.memberSignatures?.[pane.id] === computePaneStartupConfigSignature(pane);
+}
 
 export function orderPolicyCurrent(record: OrderRecord, ws: WorkspaceConfig, policy: string) {
   if (record.reviewMode !== (ws.reviewMode ?? 'single') || record.repoPath !== ws.repoPath ||
@@ -54,12 +61,10 @@ export function orderBlockers(
   if (!order || order.workspaceId !== workspace.id || order.taskId !== task.id) return ['ORDER_MISSING'];
   const { current, contract } = order;
   const blockers = new Set<string>();
-  const memberMatches = (member: OrderMember, role: 'dev' | 'review') => workspace.panes.some(p =>
-    p.id === member.paneId && p.role === role && p.adapterId === member.adapterId && p.adapterId !== 'shell');
   if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
   if (contract.baseSha !== target || order.targetBranch !== workspace.defaultBranch) blockers.add('ORDER_BASE_CHANGED');
   if (!workspace.worktreeEnabled || !task.worktreePath || !task.branchName) blockers.add('ORDER_CHECKOUT_MISSING');
-  if (!memberMatches(current.owner, 'dev') || current.owner.paneId !== task.assignedPaneId) blockers.add('ORDER_OWNER_CHANGED');
+  if (!orderMemberMatches(order, workspace, current.owner, 'dev') || current.owner.paneId !== task.assignedPaneId) blockers.add('ORDER_OWNER_CHANGED');
   if (!current.receivedAt || orderTransport(store, order, current.owner, current.assignment).status !== 'delivered') {
     blockers.add('ORDER_NOT_RECEIVED');
   }
@@ -76,7 +81,7 @@ export function orderBlockers(
   }
   for (const member of order.reviewers) {
     const vote = store.getReviewReceipt(task, reviewKey(current.id, member.paneId))?.verdict;
-    if (!memberMatches(member, 'review') || member.paneId === current.owner.paneId) blockers.add('ORDER_REVIEWER_CHANGED');
+    if (!orderMemberMatches(order, workspace, member, 'review') || member.paneId === current.owner.paneId) blockers.add('ORDER_REVIEWER_CHANGED');
     if (orderTransport(store, order, member, current.requests[member.paneId]).status !== 'delivered' ||
         !vote?.revisionId || vote.reviewerPaneId !== member.paneId || vote.decision !== 'approved' || vote.headSha !== head ||
         latestReviewerVerdict(task, member.paneId)?.revisionId !== vote.revisionId) {

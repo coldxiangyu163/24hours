@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 30 as const;
+export const LATEST_SCHEMA_VERSION = 31 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -783,6 +783,15 @@ const MIGRATIONS: readonly SchemaMigration[] = [
     CREATE TABLE IF NOT EXISTS work_plan_ids (
       reserved_id TEXT PRIMARY KEY,
       plan_id TEXT NOT NULL REFERENCES work_plans(external_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;`),
+  },
+  {
+    version: 31,
+    name: 'delivery_profiles',
+    up: db => db.exec(`CREATE TABLE IF NOT EXISTS delivery_profiles (
+      pane_id TEXT PRIMARY KEY REFERENCES panes(id) ON DELETE CASCADE,
+      signature TEXT NOT NULL,
+      profile_json TEXT NOT NULL
     ) WITHOUT ROWID;`),
   },
 ];
