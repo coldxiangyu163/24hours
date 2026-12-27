@@ -562,7 +562,8 @@ function Workbench() {
         const st = useAppStore.getState();
         const targetWs = st.workspaces[action.index];
         if (targetWs && (targetWs.id !== st.activeWorkspaceId || st.activeView !== 'panes')) {
-          void st.navigateToWorkspace(targetWs.id, () => st.setActiveView('panes'));
+          const nextView = st.activeView === 'delivery' && targetWs.id !== st.activeWorkspaceId ? 'delivery' : 'panes';
+          void st.navigateToWorkspace(targetWs.id, () => st.setActiveView(nextView));
         }
         return;
       }

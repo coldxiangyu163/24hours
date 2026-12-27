@@ -1582,7 +1582,7 @@ export function SidebarRail({
                 if (!effectiveCollapsed) {
                   pendingExpandWorkspaceRef.current = ws.id;
                 }
-                void navigateToWorkspace(ws.id, () => setActiveView('panes'));
+                void navigateToWorkspace(ws.id, () => setActiveView(activeView === 'delivery' ? 'delivery' : 'panes'));
               };
 
               return (

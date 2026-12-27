@@ -1,21 +1,23 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
-  Inbox, Kanban, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
+  House, Inbox, Kanban, Upload, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
 import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
+import { deliveryStartKey, readStorage, removeStorage, writeStorage } from '../../store/storagePrefs';
 import { useAppStore } from '../../store/appStore';
 import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
 import { formatRelativeTime } from '../../utils/format';
 import { orderNext } from '../board/OrderPanel';
 import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
 import { TeamPanel } from './TeamPanel';
+import { IntakeDialog } from './IntakeDialog';
 import { MemoryPanel } from './MemoryPanel';
 import { PlanPanel } from './PlanPanel';
 import { useDelivery } from './useDelivery';
-import { amber, button, green, heading, outline, panel, row, small, soft } from './styles';
+import { amber, button, green, heading, outline, panel, primary, row, small, soft } from './styles';
 
 const labels = {
   blocked: 'shell.paneStatus.blocked', waiting_input: 'order.home.input', requirement: 'order.home.requirement',
@@ -65,6 +67,10 @@ interface Props { workspace: WorkspaceConfig; onOpenDigest: () => void; onOpenIn
 
 export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const { locale, t } = useI18n();
+  const startupKey = useAppStore(s => deliveryStartKey(s, workspace.id));
+  const [pinned, setPinned] = useState(() => readStorage(startupKey) === '1');
+  const [prefError, setPrefError] = useState(false);
+  const [intake, setIntake] = useState(false);
   const [hours, setHours] = useState<24 | 168>(24);
   const { data, refresh, busy, error } = useDelivery(workspace.id, hours);
   const tasks = useAppStore(s => s.tasks);
@@ -166,21 +172,39 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   ] as const;
   return <>
     <section className="@container flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] [overflow-wrap:anywhere]"
-      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection}>
+      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || intake}>
       <div className="mx-auto max-w-[80rem] space-y-4 px-3 py-4 @[36rem]:px-6 @[36rem]:py-6 @[62rem]:px-9">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className={small + ' mb-1 flex flex-wrap items-baseline gap-x-2'}>
               <span className="max-w-[22rem] truncate">{workspace.name}</span>
               {data && <time dateTime={data.observedAt}>{t('order.checked', {
                 time: new Date(data.observedAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }),
               })}</time>}
             </div>
-            <h2 id="delivery-heading" className="text-xl font-semibold leading-tight tracking-tight text-[var(--text-primary)]">
-              {t('order.home.title')}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="delivery-heading" className="text-xl font-semibold leading-tight tracking-tight text-[var(--text-primary)]">{t('order.home.title')}</h2>
+              <button type="button" data-testid="delivery-start" aria-pressed={pinned}
+                aria-label={t(pinned ? 'order.home.unpin' : 'order.home.pin')} title={t(pinned ? 'order.home.unpin' : 'order.home.pin')}
+                className="focus-ring inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent-fg)] pointer-coarse:size-10"
+                onClick={() => {
+                  if (pinned) removeStorage(startupKey);
+                  else writeStorage(startupKey, '1');
+                  const current = readStorage(startupKey) === '1';
+                  setPrefError(current === pinned);
+                  setPinned(current);
+                }}>
+                <House aria-hidden className="size-3.5" />
+              </button>
+            </div>
+            {prefError && <span role="alert" className={amber + ' text-xs'}>{t('order.home.prefFailed')}</span>}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-1 @[21rem]:gap-2">
+            <button type="button" onClick={() => setIntake(true)} data-testid="delivery-import" aria-haspopup="dialog"
+              aria-label={t('order.intake.open')} title={t('order.intake.open')}
+              className={primary + ' @max-[22rem]:px-1.5'}>
+              <Upload className="size-3.5" aria-hidden /><span className="hidden @[22rem]:inline">{t('order.intake.open')}</span>
+            </button>
+          <div className="flex min-w-0 flex-wrap items-center gap-1 @max-[35rem]:basis-full @[21rem]:gap-2">
             <div role="group" aria-label={t('order.home.window')}
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
               {([24, 168] as const).map(n => <button type="button" key={n} aria-pressed={hours === n}
@@ -293,6 +317,8 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
         </>}
       </div>
     </section>
+    {intake && <IntakeDialog workspace={workspace} headSha={data?.memory.headSha}
+      onClose={() => setIntake(false)} onTask={openTask} refresh={refresh} />}
     {selected && <TaskDetailDrawer task={selected} initialAction={selection?.feedback ? 'feedback' : null}
       onClose={() => { setSelection(undefined); refresh(); }} />}
   </>;

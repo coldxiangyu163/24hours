@@ -184,6 +184,10 @@ export function removeStorage(key: string): void {
   }
 }
 
+export function deliveryStartKey(target: Pick<AppState, 'activeMachineId' | 'daemonUrl'>, workspaceId: string) {
+  return '24hours:deliveryStart:' + JSON.stringify([resolveWorkspaceOrderTargetKey(target), workspaceId]);
+}
+
 export function resolveWorkspaceOrderTargetKey(target: {
   activeMachineId?: string | null;
   daemonUrl?: string | null;

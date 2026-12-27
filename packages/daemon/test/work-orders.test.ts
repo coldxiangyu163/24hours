@@ -686,3 +686,28 @@ describe('separate synthesis and review roles', () => {
     expect((await f.action('review', vote, submitted.reviewers[1]!.member.paneId)).data.accepted).toBe(true);
   });
 });
+
+it('previews studio documents without mutation and rejects team drift, edited payloads and duplicate intake', async () => {
+  const f = await setup();
+  const path = API_ROUTES.intake(f.ws.id);
+  const proposal = { document: f.order, stage: 'preview' };
+  const read = async () => (await f.call<{ stamp: string }>(path, proposal)).data;
+  const first = await read();
+  expect(first).toMatchObject({ stage: 'preview', targetBranch: 'main', stamp: expect.any(String) });
+  expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+  expect(f.store.listOrders(f.ws.id)).toHaveLength(0);
+  expect(f.store.countHandoffs(f.ws.id, {})).toBe(0);
+  const confirm = { ...proposal, stage: 'confirm', stamp: first.stamp };
+  expect((await f.call(path, confirm, f.first)).status).toBe(403);
+  expect((await f.call(path, { ...confirm, document: { ...f.order, goal: 'Altered' } })).status).toBe(409);
+  f.store.updatePane(f.ws.id, f.first, { model: 'new-model', env: { API: 'never-leak-this-value' } });
+  expect((await f.call(path, confirm)).status).toBe(409);
+  expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+  const current = await read();
+  expect(JSON.stringify(current)).not.toContain('never-leak-this-value');
+  expect((await f.call(path, { ...confirm, stamp: current.stamp })).status).toBe(201);
+  expect(await read()).toMatchObject({ stage: 'existing' });
+  expect((await f.call(path, confirm)).data).toMatchObject({ stage: 'existing' });
+  expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+  expect(f.store.countHandoffs(f.ws.id, {})).toBe(1);
+});

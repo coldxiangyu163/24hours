@@ -1,6 +1,7 @@
 import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import { projectMemory, remember, reviewNote } from '../../orders/memory.js';
+import { reviewIntake } from '../../orders/intake.js';
 import { deliveryOverview } from '../../orders/overview.js';
 import { editResource, resourceReport } from '../../orders/resources.js';
 import { WorkPlanService } from '../../orders/plans.js';
@@ -10,6 +11,13 @@ import { readJsonBody, sendJson } from '../webUiAuth.js';
 
 export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, request: WorkspaceRouteContext) {
   const { req, res, parts, method, workspace, noStoreHeaders } = request;
+  const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
+  if (parts[3] === 'delivery' && method === 'POST' && parts.length === 5 && parts[4] === 'intake') {
+    if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake may import work.');
+    const result = await reviewIntake(ctx, workspace, await readJsonBody(req));
+    sendJson(res, result.stage === 'imported' ? 201 : 200, result, noStoreHeaders);
+    return true;
+  }
   if (parts[3] === 'delivery' && method === 'GET' && parts.length === 4) {
     const hours = request.url.searchParams.get('hours') ?? '24';
     if (hours !== '24' && hours !== '168') throw new DaemonHttpError(400, 'INVALID_WINDOW', 'Choose 24 or 168 hours.');
@@ -17,7 +25,6 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     return true;
   }
   if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources' && parts[3] !== 'memory') return false;
-  const managed = ['x-pane-id', 'x-hook-token', 'x-patrol-id', 'x-24h-source'].some(key => key in req.headers);
   if (parts[3] === 'memory') {
     if (method === 'GET' && parts.length === 4) {
       sendJson(res, 200, await projectMemory(ctx, workspace, request.url.searchParams.get('archived') === 'true'), noStoreHeaders);

@@ -36,6 +36,8 @@ import { hasDesktopMachinesBridge } from '../utils/machines';
 import {
   STORAGE_KEYS,
   applyWorkspaceOrder,
+  deliveryStartKey,
+  readStorage,
   loadWorkspaceOrder,
   resolveActiveTabAfterWorkspaceSync,
   resolveWorkspaceOrderTargetKey,
@@ -1438,6 +1440,7 @@ export async function loadWorkspaceList(
     store.setState({ loadingWorkspaces: false });
     return;
   }
+  const startupNavigation = syncState.navigationSeq;
   const reqListSeq = ++syncState.workspaceListRequestSeq;
   // The winning GET also completes any startup or reconnect sync that it superseded.
   if (sync === 'startup' || !syncState.workspaceListSync) syncState.workspaceListSync = sync;
@@ -1474,6 +1477,14 @@ export async function loadWorkspaceList(
     if (pendingSync === 'startup') await selectWorkspaceIfEmpty();
   } else if (pendingSync === 'startup' || store.getState().wsStatus === 'connected') {
     await reconcileWorkspaceSelection();
+    const selected = store.getState();
+    // A notification or intentional navigation that won during startup always takes precedence.
+    if (pendingSync === 'startup' && !currentState.activeWorkspace && selected.activeView === 'panes' &&
+        selected.activeWorkspaceId && selected.activeWorkspaceId === selected.activeWorkspace?.id &&
+        !selected.selectedTaskId && reqListSeq === syncState.workspaceListRequestSeq &&
+        startupNavigation === syncState.navigationSeq && readStorage(deliveryStartKey(selected, selected.activeWorkspaceId)) === '1') {
+      selected.setActiveView('delivery');
+    }
     if (
       seqBefore >= syncState.workspaceTargetSeq &&
       (pendingSync === 'startup' || store.getState().wsStatus === 'connected')

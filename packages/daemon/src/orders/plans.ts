@@ -8,7 +8,7 @@ import { verificationPolicy } from '../gitManager.js';
 import { matchPlan, type PlanRecord } from '../store/domains/orders.js';
 import { WorkOrderService, type Services } from './service.js';
 
-function planPolicy(ws: WorkspaceConfig, plan: WorkPlan) {
+export function planPolicy(ws: WorkspaceConfig, plan: Pick<WorkPlan, 'steps'>) {
   const participants = new Set(plan.steps.flatMap(s => [s.developerPaneId, ...s.reviewerPaneIds, s.advisorPaneId]));
   const team = ws.panes.filter(p => participants.has(p.id) || p.role === 'review').map(p =>
     [p.id, computePaneStartupConfigSignature(p)])

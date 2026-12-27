@@ -1,8 +1,8 @@
 import type { ProjectMemory } from './projectMemory.js';
-import type { OrderReceipt } from './orders.js';
+import type { OrderReceipt, WorkOrder } from './orders.js';
 import type { ResourceReport } from './resources.js';
 import type { WorkspaceDigest } from './types/api.js';
-import type { PlanReceipt } from './workPlans.js';
+import type { PlanReceipt, WorkPlan } from './workPlans.js';
 
 export type DeliveryItem = Pick<OrderReceipt,
   'taskId' | 'externalId' | 'taskNumber' | 'owner' | 'goal' | 'plan' | 'status' | 'next' | 'blockers' |
@@ -53,4 +53,18 @@ export interface DeliveryOverview {
   recentFailures: DeliveryFailure[];
   patrolSignals: PatrolSignal[];
   digest: Pick<WorkspaceDigest, 'mergedTasks' | 'mergedCount' | 'externalMergedCount' | 'patrols' | 'reviews'>;
+}
+
+export interface IntakeResult {
+  workspaceId: string;
+  targetBranch: string;
+  document: WorkOrder | WorkPlan;
+  stage: 'preview' | 'existing' | 'imported';
+  stamp?: string;
+  participants?: { id: string; name: string; role: string; adapterId: string; model?: string }[];
+  checks?: { id: string; name: string; optional: boolean }[];
+  rules?: { id: string; revision: number; text: string }[];
+  taskId?: string;
+  /** An existing local task is still using the delivery lane. */
+  waiting: boolean;
 }
