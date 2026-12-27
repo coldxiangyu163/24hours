@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeliveryOverview, DeliveryRecords, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryOverview, DeliveryRecords, PlanReceipt, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -153,7 +153,7 @@ describe('app navigation dialogs on mobile', () => {
     const inbox = item('workspace-inbox');
     expect(dialogs()).toEqual([inbox]);
     expect(inbox.textContent).toContain('Couldn’t load pending items');
-    expect(inbox.textContent).not.toContain('No tasks or panes');
+    expect(inbox.textContent).not.toContain('Nothing needs attention right now.');
     const retry = [...inbox.querySelectorAll('button')].find(button => button.textContent === 'Retry')!;
     await act(async () => retry.click());
     const search = inbox.querySelector('input')!;
@@ -193,6 +193,60 @@ describe('app navigation dialogs on mobile', () => {
       reviews: { approvedCount: 0, escalatedCount: 0, reworkRounds: 0, affectedTaskCount: 0, changesRequestedCount: 0, reviewFeedbackHandoffCount: 0 },
       patrols: { totalRuns: 0, quietRuns: 0, dedupedRuns: 0, skippedRuns: 0, zeroTokenSkippedRuns: 0, wakeCount: 0, quietRatePct: null },
     },
+  });
+
+  it('finds a managed order by ID and goes directly to an older plan without advancing it', async () => {
+    const ws = workspace('Beta');
+    const sha = 'a'.repeat(40);
+    const plan: PlanReceipt = {
+      schema: '24hours.plan-receipt.v1', externalId: 'old.plan', workspaceId: ws.id, status: 'ready',
+      goal: 'Release notes', targetBranch: 'main', baseSha: sha, expectedBaseSha: sha, paused: false,
+      autoAdvanceOnMerge: false, nextStepId: 'release.notes', blockers: [], steps: [{
+        externalId: 'release.notes', goal: 'Document the change', status: 'eligible', dependsOn: [],
+        developerPaneId: 'dev', reviewerPaneIds: ['review'], allowedPaths: ['README.md'],
+        acceptance: [{ id: 'docs', checkId: 'check', description: 'Verify the published example' }],
+      }],
+    };
+    vi.spyOn(apiClient, 'workspacesAttention').mockResolvedValue({ workspaces: [{ id: ws.id, name: ws.name, items: [
+      { kind: 'order', externalId: 'format.fix', status: 'blocked', next: 'resolve_blocker',
+        taskId: 'old', title: 'Fix formatting', updatedAt: ws.updatedAt, blockers: ['ORDER_BASE_CHANGED'] },
+      { kind: 'plan', externalId: plan.externalId, status: 'ready', nextStepId: plan.nextStepId, title: plan.goal, blockers: [] },
+    ] }] });
+    const overview = vi.spyOn(apiClient, 'getDelivery').mockResolvedValue(response(ws.id, 24));
+    const manage = vi.spyOn(apiClient, 'managePlan');
+    const get = vi.spyOn(apiClient, 'getPlan').mockResolvedValue(plan);
+    act(() => useAppStore.setState({ workspaces: [workspace('Alpha'), ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
+      loadingWorkspaces: false, tasks: [], panes: [], handoffs: [] }));
+    act(() => item('mobile-nav-toggle').click());
+    await act(async () => { item('workspace-inbox-trigger').click(); await import('../src/components/layout/WorkspaceInbox'); });
+    const inbox = item('workspace-inbox');
+    const search = inbox.querySelector('input')!;
+    function filter(text: string) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, text);
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(inbox.querySelectorAll('li')).toHaveLength(1);
+    }
+    filter('format.fix');
+    expect(inbox.querySelector('li')!.textContent).toContain('Fix formatting');
+    filter('release.notes');
+    await act(async () => {
+      inbox.querySelector<HTMLButtonElement>('li button')!.click();
+      await import('../src/components/delivery/DeliveryHome');
+    });
+    expect(get).toHaveBeenCalledWith(ws.id, plan.externalId, expect.any(AbortSignal));
+    expect(overview).not.toHaveBeenCalled();
+    expect(item('inbox-plan').textContent).toContain('Document the change');
+    await act(async () => item('plan-advance').click());
+    expect(item('plan-advance-confirm')).toBeTruthy();
+    await act(async () => item('back-to-inbox').click());
+    expect(item('workspace-inbox').querySelector('input')!.value).toBe('release.notes');
+    expect(document.activeElement).toBe(item('workspace-inbox').querySelector('li button'));
+    await act(async () => (document.activeElement as HTMLElement).click());
+    expect(item('plan-advance')).toBeTruthy();
+    expect(host.querySelector('[data-testid="plan-advance-confirm"]')).toBeNull();
+    expect(manage).not.toHaveBeenCalled();
   });
 
   it('opens delivery from mobile navigation and drops late responses from the previous workspace', async () => {

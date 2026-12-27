@@ -1,19 +1,14 @@
 import { ChevronRight, CircleAlert, Clock3, GitMerge, ShieldCheck } from 'lucide-react';
-import type { DeliveryItem } from '@24hours/shared';
+import { needsOrderDecision, type DeliveryItem } from '@24hours/shared';
 import { useI18n } from '../../i18n';
-import { orderNext } from '../board/OrderPanel';
+import { orderNext } from '../../utils/delivery';
 import { amber, green, row, small } from './styles';
-
-export function needsDecision(order: DeliveryItem) {
-  return !!order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status) ||
-    order.status === 'waiting' && !order.blockers.length;
-}
 
 export function OrderRow({ order, open, record = false }: {
   order: DeliveryItem & { removed?: boolean; mergedSha?: string }; open: () => void; record?: boolean;
 }) {
   const { t } = useI18n();
-  const issue = needsDecision(order);
+  const issue = needsOrderDecision(order);
   const Icon = order.status === 'merged' ? GitMerge : order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
   return <button type="button" className={row + ' @max-[24rem]:gap-2 @max-[24rem]:px-3'} disabled={order.removed} onClick={open}
     data-testid={record ? 'record-order-' + order.externalId : 'delivery-order-' + order.taskId}>

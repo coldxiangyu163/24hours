@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  PLAN_RECEIPT_SCHEMA, parseWorkPlan, stepOrder, type PlanReceipt, type WorkPlan, type WorkspaceConfig,
+  PLAN_RECEIPT_SCHEMA, parseWorkPlan, stepOrder, type OrderReceipt, type PlanReceipt, type WorkPlan, type WorkspaceConfig,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
@@ -72,7 +72,10 @@ export class WorkPlanService {
     }
   }
 
-  async show(ws: WorkspaceConfig, id: string): Promise<PlanReceipt> {
+  async show(ws: WorkspaceConfig, id: string, read?: {
+    order: (externalId: string, revision: number) => Promise<OrderReceipt>;
+    head: (branch: string) => Promise<string>;
+  }): Promise<PlanReceipt> {
     const record = this.find(ws, id);
     const { contract, targetBranch } = record;
     const steps: PlanReceipt['steps'] = [];
@@ -94,7 +97,7 @@ export class WorkPlanService {
         steps.push({ ...item, status: 'unknown' });
         continue;
       }
-      const receipt = await this.orders.receipt(ws, item.externalId);
+      const receipt = await (read?.order(item.externalId, order.revision) ?? this.orders.receipt(ws, item.externalId));
       steps.push({ ...item, taskId: receipt.taskId, status: receipt.status, baseSha: receipt.baseSha,
         candidateSha: receipt.candidateSha, ownerPaneId: receipt.owner.paneId, mergedSha: receipt.mergeReceipt?.mergedSha });
       if (receipt.merged && receipt.accepted && receipt.mergeReceipt?.targetBranch === targetBranch &&
@@ -114,7 +117,8 @@ export class WorkPlanService {
       if (latest.paused) blockers.add('PLAN_PAUSED');
       try { this.assertPolicy(ws, record); } catch { blockers.add('PLAN_POLICY_CHANGED'); }
       try {
-        if (await this.ctx.gitManager.getHeadSha(ws.repoPath, 'refs/heads/' + targetBranch) !== expectedBaseSha) {
+        const target = await (read?.head(targetBranch) ?? this.ctx.gitManager.getHeadSha(ws.repoPath, 'refs/heads/' + targetBranch));
+        if (target !== expectedBaseSha) {
           blockers.add('PLAN_TARGET_CHANGED');
         }
       } catch { blockers.add('PLAN_TARGET_UNKNOWN'); }

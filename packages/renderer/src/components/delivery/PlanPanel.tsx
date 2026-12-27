@@ -3,6 +3,7 @@ import { ArrowUpRight, ChevronRight, Pause, Play, Plus } from 'lucide-react';
 import type { DeliveryPlan, PlanReceipt } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
+import { planBlocker } from '../../utils/delivery';
 import { amber, heading, outline, panel, primary, small, soft } from './styles';
 
 interface Props {
@@ -31,10 +32,14 @@ export function PlanPanel({ plans, create, hasDraft, ...props }: Props) {
   </section>;
 }
 
-function Plan({ plan, workspaceId, openTask, refresh, reveal, records }: Omit<Props, 'plans'> & { plan: DeliveryPlan }) {
+export function Plan({ plan, workspaceId, openTask, refresh, reveal, records, receipt }: Omit<Props, 'plans'> & {
+  plan: DeliveryPlan;
+  receipt?: PlanReceipt;
+}) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
-  const [detail, setDetail] = useState<PlanReceipt>();
+  const [expanded, setExpanded] = useState(!!receipt);
+  const [fetched, setDetail] = useState<PlanReceipt>();
+  const detail = receipt ?? fetched;
   const [error, setError] = useState(false);
   const [confirm, setConfirm] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -54,7 +59,7 @@ function Plan({ plan, workspaceId, openTask, refresh, reveal, records }: Omit<Pr
   }, [reveal, id]);
   useEffect(() => { setConfirm(undefined); }, [key]);
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || receipt) return;
     let active = true;
     setDetail(undefined);
     void apiClient.getPlan(workspaceId, id).then(res => {
@@ -63,7 +68,7 @@ function Plan({ plan, workspaceId, openTask, refresh, reveal, records }: Omit<Pr
       else setDetail(res);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [expanded, workspaceId, id, key, plan.status, plan.completed, plan.activeStepId]);
+  }, [expanded, receipt, workspaceId, id, key, plan.status, plan.completed, plan.activeStepId]);
   const manage = async (action: 'pause' | 'resume' | 'advance') => {
     if (busy || action === 'advance' && (!step || confirm !== key)) return;
     setBusy(true);
@@ -77,8 +82,7 @@ function Plan({ plan, workspaceId, openTask, refresh, reveal, records }: Omit<Pr
     } catch { setError(true); }
     finally { setBusy(false); refresh(); }
   };
-  const blocker = plan.blockers.includes('PLAN_TARGET_CHANGED') ? 'order.home.planMoved'
-    : plan.blockers.includes('PLAN_POLICY_CHANGED') ? 'order.home.planPolicy' : 'order.home.planBlocked';
+  const blocker = planBlocker(plan.blockers);
   return <div className="space-y-2 px-4 py-3 text-xs text-[var(--text-secondary)]">
     <button type="button" ref={toggle} className="focus-ring block w-full rounded-sm text-left" aria-expanded={expanded}
       onClick={() => { setExpanded(!expanded); setError(false); setConfirm(undefined); }} data-testid={(records ? 'record-plan-' : 'delivery-plan-') + id}>

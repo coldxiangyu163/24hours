@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
   ClipboardPlus, House, Inbox, Kanban, Loader2, Upload, RefreshCw, Search, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
-import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
+import { needsOrderDecision, needsPlanDecision, orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, useWindowDraftKeys } from '../../store/windowDrafts';
@@ -11,8 +11,10 @@ import { deliveryStartKey, readStorage, removeStorage, writeStorage } from '../.
 import { useAppStore } from '../../store/appStore';
 import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
 import { formatRelativeTime } from '../../utils/format';
-import { OrderRow, needsDecision } from './OrderRow';
+import { OrderRow } from './OrderRow';
 import { DeliveryRecordsView } from './DeliveryRecordsView';
+import { InboxReturnContext } from '../common/BackToInbox';
+import { InboxPlan } from './InboxPlan';
 import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
 import { TeamPanel } from './TeamPanel';
 import { AuditPanel } from './AuditPanel';
@@ -57,13 +59,15 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const [hours, setHours] = useState<24 | 168>(24);
   const [browse, setBrowse] = useState<'orders' | 'plans'>();
   const origin = useRef<HTMLElement | null>(null);
-  const { data, refresh, busy, error } = useDelivery(workspace.id, hours, !browse);
+  const inbox = useContext(InboxReturnContext);
+  const planId = inbox?.position.workspaceId === workspace.id ? inbox.position.planId : undefined;
+  const { data, refresh, busy, error } = useDelivery(workspace.id, hours, !browse && !planId);
   useEffect(() => {
-    if (!browse && origin.current) {
+    if (!browse && !planId && origin.current) {
       origin.current.focus({ preventScroll: true });
       origin.current = null;
     }
-  }, [browse]);
+  }, [browse, planId]);
   const tasks = useAppStore(s => s.tasks);
   const panes = useAppStore(s => s.panes);
   const multiple = useAppStore(s => s.workspaces.length > 1);
@@ -105,12 +109,12 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
     } catch { if (valid()) setMissing(true); }
     finally { if (valid()) setOpening(undefined); }
   };
-  const issues = data?.orders.filter(needsDecision) ?? [];
+  const issues = data?.orders.filter(needsOrderDecision) ?? [];
   const accepted = data?.orders.filter(o => o.accepted) ?? [];
-  const queued = data?.orders.filter(o => o.status === 'waiting' && !needsDecision(o)) ?? [];
-  const active = data?.orders.filter(o => !needsDecision(o) && !o.accepted && o.status !== 'waiting') ?? [];
-  const planIssues = data?.plans.filter(plan => !plan.paused && (plan.status === 'ready' ||
-    plan.status === 'blocked' && !issues.some(o => o.externalId === plan.activeStepId))) ?? [];
+  const queued = data?.orders.filter(o => o.status === 'waiting' && !needsOrderDecision(o)) ?? [];
+  const active = data?.orders.filter(o => !needsOrderDecision(o) && !o.accepted && o.status !== 'waiting') ?? [];
+  const planIssues = data?.plans.filter(plan =>
+    needsPlanDecision(plan, issues.some(o => o.externalId === plan.activeStepId))) ?? [];
   const partial = data?.ordersTruncated || data?.plansTruncated;
   const others = tasks.filter(task => !orderId(task) && !task.archived && (task.status === 'active' || task.status === 'review') &&
     !attention.some(i => 'taskId' in i && i.taskId === task.id));
@@ -192,7 +196,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   ] as const;
   return <>
     <section className="@container flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] [overflow-wrap:anywhere]"
-      hidden={!!browse} data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || !!intake}>
+      hidden={!!browse || !!planId} data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || !!intake}>
       <div className="mx-auto max-w-[80rem] space-y-4 px-3 py-4 @[36rem]:px-6 @[36rem]:py-6 @[62rem]:px-9">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="min-w-0 flex-1">
@@ -372,7 +376,10 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
         </>}
       </div>
     </section>
-    {browse && <DeliveryRecordsView workspace={workspace} initial={browse} inactive={!!selection}
+    {planId && inbox ? <InboxPlan key={planId} workspace={workspace} planId={planId} itemId={inbox.position.itemId}
+      cancelOpening={cancelOpening} inactive={!!selection} opening={!!opening} missing={missing} openTask={openTask}
+      onBack={() => { cancelOpening(); setBrowse(undefined); inbox.dismiss(); }} />
+    : browse && <DeliveryRecordsView workspace={workspace} initial={browse} inactive={!!selection}
       opening={!!opening} missing={missing} openTask={openTask} cancelOpening={cancelOpening}
       onBack={() => { cancelOpening(); setBrowse(undefined); }} />}
     {intake && <IntakeDialog workspace={workspace} headSha={data?.memory.headSha} initialMode={intake}

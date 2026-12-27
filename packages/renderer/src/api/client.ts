@@ -759,8 +759,8 @@ export class DaemonApiClient {
     return this.request(API_ROUTES.delivery(workspaceId) + '?hours=' + hours, { cache: 'no-store', signal });
   }
 
-  getPlan(workspaceId: string, id: string): Promise<PlanReceipt> {
-    return this.request(API_ROUTES.plan(workspaceId, id), { cache: 'no-store' });
+  getPlan(workspaceId: string, id: string, signal?: AbortSignal): Promise<PlanReceipt> {
+    return this.request(API_ROUTES.plan(workspaceId, id), { cache: 'no-store', signal });
   }
 
   managePlan(workspaceId: string, id: string, request: { action: 'advance'; stepId: string; baseSha: string } |

@@ -167,7 +167,7 @@ Use `24h delivery --since 168 --issues --json` to isolate repeated or uncertain 
 | --- | --- |
 | `24h health` | Daemon status, PID, uptime, SQLite/PTY health |
 | `24h adapters` | Detected local Agent CLIs & squad templates |
-| `24h workspaces attention` | Inspect actionable tasks and blocked or waiting panes across the connected daemon. Plain text puts blockers first. JSON groups items by workspace. The report excludes message bodies, full errors and terminal output. |
+| `24h workspaces attention` | Inspect actionable tasks, panes, orders and plans across the connected daemon. Plain text puts blockers first. JSON groups items by workspace. For `kind: order` or `kind: plan`, inspect the returned `externalId` with `24h orders show` or `24h plans show` in that workspace before acting. The summary never authorizes dispatch, advancement or merge. The report excludes message bodies, full errors and terminal output. |
 | `24h workspaces [list]` | List workspaces with live running panes / open tasks |
 | `24h workspaces show [id-or-name]` | Show detailed workspace config (`reviewMode`, `mergeAuthority`, `panes`, `verifyCommands`) |
 | `24h workspaces create <name> <repoPath>` | Register repo (`--branch`, `--template`, `--no-worktree`, `--auto-start`) |

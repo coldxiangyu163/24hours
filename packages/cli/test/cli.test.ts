@@ -4774,7 +4774,12 @@ it('reports daemon attention, live pane queues and single receipts using only re
         calls.push((init?.method ?? 'GET') + ' ' + path);
         if (path === '/api/workspaces/attention') return Response.json({ workspaces: [
           { id: 'ws-1', name: 'First', items: [{ kind: 'merge_ready', seq: 7, taskId: 'task-1', title: 'Release', updatedAt: receipt.createdAt }] },
-          { id: 'ws-2', name: 'Second', items: [{ kind: 'blocked', paneId: 'p2', name: 'Review' }] },
+          { id: 'ws-2', name: 'Second', items: [{ kind: 'blocked', paneId: 'p2', name: 'Review' },
+            { kind: 'order', taskId: 'task-2', seq: 8, title: 'Fix output', externalId: 'release.fix',
+              status: 'blocked', blockers: ['ORDER_BASE_CHANGED'], next: 'resolve_blocker', updatedAt: receipt.createdAt },
+            { kind: 'plan', title: 'Release notes', externalId: 'release.plan', status: 'ready',
+              blockers: [], nextStepId: 'release.docs' },
+          ] },
         ] });
         if (path === '/api/workspaces/ws-1/panes') return Response.json({ panes: [makePane()] });
         if (path === '/api/workspaces/ws-1/panes/pane-dev-1/queue') return Response.json({
@@ -4791,7 +4796,15 @@ it('reports daemon attention, live pane queues and single receipts using only re
   const help = await run('--help');
   for (const command of ['workspaces attention', 'panes queue', 'receipt']) expect(help.text).toContain('24h ' + command);
   expect((await run('workspaces', 'attention')).text.split('\n')).toMatchObject([
-    expect.stringContaining('Second (ws-2) | blocked'), expect.stringContaining('First (ws-1) | merge_ready | #7 Release'),
+    expect.stringContaining('Second (ws-2) | blocked'),
+    'Second (ws-2) | order blocked ORDER_BASE_CHANGED | #8 Fix output (release.fix, task-2)',
+    'Second (ws-2) | plan ready next=release.docs | Release notes (release.plan)',
+    expect.stringContaining('First (ws-1) | merge_ready | #7 Release'),
+  ]);
+  const attention = JSON.parse((await run('workspaces', 'attention', '--json')).text);
+  expect(attention.workspaces[1].items.slice(1)).toMatchObject([
+    { kind: 'order', externalId: 'release.fix', blockers: ['ORDER_BASE_CHANGED'] },
+    { kind: 'plan', externalId: 'release.plan', nextStepId: 'release.docs' },
   ]);
   expect((await run('panes', 'queue', 'dev')).text).toBe('hof_456 | assign | waiting_idle | First line');
   expect((await run('receipt', receipt.id)).text).toContain('delivery=writing');

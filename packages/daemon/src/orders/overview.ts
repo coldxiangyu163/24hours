@@ -1,12 +1,12 @@
-import { DELIVERY_RECORD_PAGE_SIZE } from '@24hours/shared';
+import { DELIVERY_RECORD_PAGE_SIZE, summarizePlan } from '@24hours/shared';
 import type { DeliveryItem, DeliveryMerge, DeliveryOverview, DeliveryPlan, DeliveryRecords, OrderReceipt, WorkspaceConfig } from '@24hours/shared';
 import { patrolSignals } from '../patrolEngine.js';
 import { buildWorkspaceDigest } from '../digest.js';
 import { DaemonHttpError } from '../errors.js';
 import { projectMemory } from './memory.js';
-import { WorkPlanService } from './plans.js';
+import { deliveryReportReader } from './reportReader.js';
 import { resourceReport } from './resources.js';
-import { WorkOrderService, type Services } from './service.js';
+import type { Services } from './service.js';
 
 function excerpt(text: string | undefined, limit: number) {
   if (!text) return undefined;
@@ -32,18 +32,8 @@ function summarizeOrder(r: OrderReceipt): DeliveryItem {
   };
 }
 
-function summarizePlans(ctx: Services, ws: WorkspaceConfig, ids: string[]) {
-  const plans = new WorkPlanService(ctx);
-  return readBatches(ids, async (id): Promise<DeliveryPlan> => {
-    const plan = await plans.show(ws, id);
-    return {
-      externalId: plan.externalId, goal: plan.goal, status: plan.status, expectedBaseSha: plan.expectedBaseSha,
-      nextStepId: plan.nextStepId, activeStepId: plan.activeStepId, paused: plan.paused,
-      autoAdvanceOnMerge: plan.autoAdvanceOnMerge, blockers: plan.blockers,
-      completed: plan.steps.filter(s => s.status === 'merged').length, total: plan.steps.length,
-      taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,
-    };
-  });
+function summarizePlans(read: ReturnType<typeof deliveryReportReader>, ids: string[]) {
+  return readBatches(ids, async (id): Promise<DeliveryPlan> => summarizePlan(await read.plan(id)));
 }
 
 export async function deliveryRecords(ctx: Services, ws: WorkspaceConfig, kind: DeliveryRecords['kind'],
@@ -51,20 +41,20 @@ export async function deliveryRecords(ctx: Services, ws: WorkspaceConfig, kind: 
   const ids = ctx.store.deliveryIds(ws.id, kind, query, before);
   const page = ids.slice(0, DELIVERY_RECORD_PAGE_SIZE);
   const base = { workspaceId: ws.id, query, before, next: ids.length > page.length ? page.at(-1) : undefined };
-  if (kind === 'plans') return { ...base, kind, items: await summarizePlans(ctx, ws, page) };
-  const orders = new WorkOrderService(ctx);
+  const read = deliveryReportReader(ctx, ws);
+  if (kind === 'plans') return { ...base, kind, items: await summarizePlans(read, page) };
   return { ...base, kind, items: await readBatches(page, async id => {
-    const receipt = await orders.receipt(ws, id);
+    const receipt = await read.order(id);
     return { ...summarizeOrder(receipt), removed: !ctx.store.getTask(receipt.taskId), mergedSha: receipt.mergeReceipt?.mergedSha };
   }) };
 }
 
 export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, sinceHours: 24 | 168): Promise<DeliveryOverview> {
-  const orders = new WorkOrderService(ctx);
+  const read = deliveryReportReader(ctx, ws);
   const ids = ctx.store.openOrderIds(ws.id, 41);
   const recentPlans = ctx.store.listPlans(ws.id, 9);
-  const open = await readBatches(ids.slice(0, 40), async id => summarizeOrder(await orders.receipt(ws, id)));
-  const summaries = await summarizePlans(ctx, ws, recentPlans.slice(0, 8).map(record => record.contract.externalId));
+  const open = await readBatches(ids.slice(0, 40), async id => summarizeOrder(await read.order(id)));
+  const summaries = await summarizePlans(read, recentPlans.slice(0, 8).map(record => record.contract.externalId));
   const [memory, repositoryPrefix] = await Promise.all([
     projectMemory(ctx, ws), ctx.gitManager.repositoryPrefix(ws.repoPath).catch(() => undefined),
   ]);
@@ -83,7 +73,7 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
     if (item.source === 'external_pr') return item;
     const id = ctx.store.orderIdForTask(ws.id, item.id);
     if (!id) return item;
-    const r = await orders.receipt(ws, id);
+    const r = await read.order(id);
     const confirmed = r.merged && r.accepted && r.mergeReceipt?.mergedSha === item.mergedSha;
     return { ...item, order: {
       externalId: id, owner: r.owner.name, candidateSha: r.candidateSha, confirmed,

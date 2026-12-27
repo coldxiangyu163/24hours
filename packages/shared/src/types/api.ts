@@ -1,4 +1,5 @@
 import type { ExternalPrMergeStrategy, ExternalPrRemoteCompletion } from '../externalPr.js';
+import type { OrderReceipt } from '../orders.js';
 import type { LocalMergeReceipt } from '../mergeReceipt.js';
 import type {
   AdapterId,
@@ -1135,8 +1136,13 @@ export interface PatrolRunResponse {
 
 export type WorkspaceAttentionItem =
   | { kind: 'blocked' | 'waiting_input'; paneId: string; name: string }
+  | { kind: 'plan'; externalId: string; title: string; status: 'ready' | 'blocked'; blockers: string[]; nextStepId?: string }
   | (Pick<Task, 'title' | 'seq' | 'updatedAt'> & { taskId: string } & (
       | { kind: 'merge_recovery' | 'merge_ready' | 'escalated' }
+      | (Pick<OrderReceipt, 'externalId' | 'status' | 'next' | 'blockers'> & {
+          kind: 'order';
+          waitingFor?: Pick<NonNullable<OrderReceipt['waitingFor']>, 'name' | 'reason'>;
+        })
       | { kind: 'requirement'; reason: 'open' | 'outdated' | 'unchecked' }
       | { kind: 'delivery'; status: HandoffEvent['deliveryStatus']; recipient: string; withdrawn?: boolean }
     ));

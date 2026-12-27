@@ -38,7 +38,7 @@ Suppose you assign a developer to restore unsent drafts after a disconnect. Late
 | What do you need to know? | Where to look |
 | --- | --- |
 | What did the team deliver? | Open **Delivery** for recent merges, accepted candidates, outstanding decisions and team availability. The house icon makes it this workspace's startup view on the current device. |
-| Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Open a task or terminal and return to your filters and reading position. |
+| Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Search by order or step ID. Open a plan, task or terminal, then return to your filters and reading position. |
 | Where did I leave off? | Search for **draft** in the command palette to find drafts in this window by workspace or saved task title. Use **Start another task** to capture something urgent while keeping a longer draft. |
 | Who got the message? | Choose a recipient when creating a task. Open the terminal’s queue count to inspect and withdraw a message before writing starts. Other messages and the worktree stay in place. |
 | Which checkout am I reading? | Choose a task worktree in the companion panel. Files, search, changes and commit history share that directory. Select **Follow** to use the current terminal’s directory again. |
@@ -137,6 +137,7 @@ Managed panes automatically receive a `24h` shim on `PATH` plus scoped variables
 
 # Inspect pending work, a specific queue and one receipt. Replace hof_... with an actual handoff ID.
 24h workspaces attention
+24h workspaces attention --json  # Includes order and plan IDs across projects
 24h panes queue dev
 24h receipt hof_... --json
 

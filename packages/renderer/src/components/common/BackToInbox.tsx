@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n';
 export interface InboxPosition {
   workspaceId: string;
   itemId: string;
+  planId?: string;
   query: string;
   scope: string;
   index: number;
@@ -14,6 +15,7 @@ export interface InboxPosition {
 export const InboxReturnContext = createContext<{
   position: InboxPosition;
   open: () => void;
+  dismiss: () => void;
 } | null>(null);
 
 export function BackToInbox({ workspaceId, itemId, beforeLeave, onLeave }: {

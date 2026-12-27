@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Circle, CircleAlert, FileCode2, GitBranch, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
 import { canReceiveTaskPrompt, fullOrderSha, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
-import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
+import { useI18n } from '../../i18n';
+import { orderNext } from '../../utils/delivery';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
@@ -21,15 +22,6 @@ const row = 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1';
 const field = 'focus-ring block w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-2 text-[0.8125rem] text-[var(--text-primary)]';
 type Props = { task: Task; externalId: string; panes: readonly PaneConfig[]; onChanges: () => void; onFeedback: () => void; onPane?: (id: string) => void; visiblePaneLinks: readonly string[] };
 type ReceiptState = ReturnType<typeof useOrderReceipt>;
-type Translate = ReturnType<typeof useI18n>['t'];
-
-export function orderNext(t: Translate, receipt: Pick<OrderReceipt, 'next' | 'blockers' | 'waitingFor'>) {
-  if (receipt.waitingFor) return t(`order.wait.${receipt.waitingFor.reason}`, { name: receipt.waitingFor.name });
-  if (receipt.next === 'start_when_available' && !receipt.blockers.length) return t('order.next.readyToStart');
-  const blocker = receipt.blockers.map(b => 'order.blocker.' + b).find(key => Object.hasOwn(EN_MESSAGES, key));
-  const key = blocker ?? 'order.next.' + receipt.next;
-  return t(Object.hasOwn(EN_MESSAGES, key) ? key as TranslationKey : 'order.next.resolve_blocker');
-}
 
 function Progress({ value }: { value: OrderReceipt }) {
   const { t } = useI18n();

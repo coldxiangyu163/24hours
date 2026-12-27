@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   CheckCircle2, ChevronRight, CircleAlert, GitMerge, Inbox, MessageSquareText, RefreshCw,
-  Search, Send, ShieldAlert, Terminal, X,
+  ClipboardCheck, ListChecks, Search, Send, ShieldAlert, Terminal, X,
 } from 'lucide-react';
 import { compareWorkspaceAttention, type WorkspaceAttentionItem, type WsServerEvent } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useLiveReport } from '../common/useLiveReport';
+import { orderNext, planBlocker } from '../../utils/delivery';
 import { useI18n } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { formatRelativeTime, getHandoffDeliveryLabel, getPaneStatusLabel } from '../../utils/format';
@@ -15,13 +16,22 @@ import type { InboxPosition } from '../common/BackToInbox';
 
 const icons = {
   blocked: CircleAlert, waiting_input: Terminal, merge_recovery: CircleAlert, requirement: MessageSquareText,
-  delivery: Send, merge_ready: GitMerge, escalated: ShieldAlert,
+  order: ClipboardCheck, plan: ListChecks, delivery: Send, merge_ready: GitMerge, escalated: ShieldAlert,
 };
 
 const loadInbox = (signal: AbortSignal) => apiClient.workspacesAttention(signal);
 
 function targetId(item: WorkspaceAttentionItem) {
+  if (item.kind === 'plan') return 'plan/' + item.externalId;
   return 'taskId' in item ? item.taskId : item.paneId;
+}
+
+function Reference({ value }: { value: string }) {
+  return <code className="flex min-w-0 max-w-full text-[0.6875rem] text-[var(--text-secondary)]" title={value}>
+    {value.length <= 16 ? value : <>
+      <span className="truncate">{value.slice(0, -8)}</span><span className="shrink-0">{value.slice(-8)}</span>
+    </>}
+  </code>;
 }
 
 export default function WorkspaceInbox({ onClose, position }: {
@@ -34,10 +44,11 @@ export default function WorkspaceInbox({ onClose, position }: {
     const states = new Map<string, string>();
     return (event: WsServerEvent) => {
       if (event.type !== 'pty:status') {
-        return event.type === 'board:updated' || event.type === 'handoff:created' || event.type === 'workspace:updated';
+        return event.type === 'delivery:updated' || event.type === 'board:updated' || event.type === 'handoff:created' || event.type === 'workspace:updated';
       }
-      if (states.get(event.paneId) === event.state.status) return false;
-      states.set(event.paneId, event.state.status);
+      const state = [event.state.status, event.state.needsRestart, event.state.stalled].join('/');
+      if (states.get(event.paneId) === state) return false;
+      states.set(event.paneId, state);
       return true;
     };
   }, []);
@@ -65,6 +76,9 @@ export default function WorkspaceInbox({ onClose, position }: {
       switch (item.kind) {
         case 'blocked':
         case 'waiting_input': return getPaneStatusLabel(item.kind, locale);
+        case 'order': return orderNext(t, item);
+        case 'plan': return item.status === 'ready'
+          ? t('order.home.planPending') : t(planBlocker(item.blockers));
         case 'merge_recovery': return t('inbox.recovery');
         case 'merge_ready': return t('fmt.taskStatus.ready');
         case 'requirement': return t(`inbox.${item.reason}`);
@@ -75,12 +89,14 @@ export default function WorkspaceInbox({ onClose, position }: {
     }
     const terms = query.toLowerCase().trim().split(/\s+/);
     return workspaces.filter(ws => !selected || selected === ws.id).flatMap(ws => ws.items.map(item => {
-      const label = 'paneId' in item ? item.name : (item.seq ? '#' + item.seq + ' ' : '') + item.title;
+      const label = 'paneId' in item ? item.name : ('seq' in item && item.seq ? '#' + item.seq + ' ' : '') + item.title;
       const subtitle = reason(item);
       const time = 'updatedAt' in item ? item.updatedAt : '';
       return { ws, item, label, subtitle, time };
     })).filter(row => {
-      const text = [row.ws.name, row.label, row.subtitle].join(' ').toLowerCase();
+      const { item } = row;
+      const text = [row.ws.name, row.label, row.subtitle, 'externalId' in item ? item.externalId : '',
+        item.kind === 'plan' ? item.nextStepId : ''].join(' ').toLowerCase();
       return terms.every(term => text.includes(term));
     }).sort((a, b) => compareWorkspaceAttention(a.item, b.item));
   }, [workspaces, selected, query, locale, t]);
@@ -101,7 +117,12 @@ export default function WorkspaceInbox({ onClose, position }: {
 
   const open = (workspaceId: string, item: WorkspaceAttentionItem, index: number) => {
     onClose({ workspaceId, itemId: targetId(item), query, scope: selected, index,
+      ...(item.kind === 'plan' ? { planId: item.externalId } : {}),
       scrollTop: results.current?.parentElement?.scrollTop ?? 0 });
+    if (item.kind === 'plan') {
+      void navigate({ workspaceId, view: 'delivery' });
+      return;
+    }
     void navigate({ workspaceId, attentionKind: item.kind,
       ...('paneId' in item ? { paneId: item.paneId } : { taskId: item.taskId }) });
   };
@@ -162,7 +183,7 @@ export default function WorkspaceInbox({ onClose, position }: {
           <ul ref={results} className="divide-y divide-[var(--border-subtle)] px-2">
             {rows.map(({ ws, item, label, subtitle, time }, index) => {
               const Icon = icons[item.kind];
-              const tone = item.kind === 'merge_ready' ? 'text-emerald-700 dark:text-emerald-400'
+              const tone = item.kind === 'merge_ready' || item.kind === 'order' && item.status === 'accepted' ? 'text-emerald-700 dark:text-emerald-400'
                 : item.kind === 'blocked' || item.kind === 'merge_recovery' ? 'text-red-700 dark:text-red-400'
                 : 'text-amber-700 dark:text-amber-400';
               return (
@@ -175,8 +196,15 @@ export default function WorkspaceInbox({ onClose, position }: {
                       <span className="mt-0.5 block text-[0.6875rem] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                         <span>{ws.name}</span>{' · '}{subtitle}
                       </span>
+                      {'externalId' in item && <span className="mt-0.5 flex flex-wrap items-center gap-x-1">
+                        <Reference value={item.externalId} />
+                        {item.kind === 'plan' && item.nextStepId && <>
+                          <ChevronRight className="size-3 shrink-0 text-[var(--text-muted)]" aria-hidden />
+                          <Reference value={item.nextStepId} />
+                        </>}
+                      </span>}
                     </span>
-                    {time && <time dateTime={time} className="hidden shrink-0 text-[0.6875rem] text-[var(--text-muted)] sm:block">{formatRelativeTime(time, locale)}</time>}
+                    {time && <time dateTime={time} className="hidden shrink-0 text-[0.6875rem] text-[var(--text-secondary)] sm:block">{formatRelativeTime(time, locale)}</time>}
                     <ChevronRight className="hidden size-3.5 shrink-0 text-[var(--text-faint)] group-hover:text-[var(--text-primary)] @min-[21rem]:block" />
                   </button>
                 </li>

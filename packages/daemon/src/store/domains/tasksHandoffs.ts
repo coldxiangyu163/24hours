@@ -122,6 +122,7 @@ export function listAttentionTasks(ctx: StoreContext, workspaceId: string): Task
       CASE WHEN last_review_verdict_json IS NOT NULL
         THEN json_object('decision', json_extract(last_review_verdict_json, '$.decision')) END AS last_review_verdict_json,
       json_object('userFeedback', metadata_json -> 'userFeedback',
+        'deliveryOrderId', (SELECT external_id FROM work_orders WHERE task_id = tasks.id AND workspace_id = tasks.workspace_id),
         'externalPr', metadata_json -> 'externalPr',
         'escalatedToAdvisor', metadata_json -> 'escalatedToAdvisor') AS metadata_json
     FROM tasks WHERE workspace_id = ? AND archived = 0 AND status <> 'done' AND merged_sha IS NULL

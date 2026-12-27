@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type WorkspacesAttentionResponse } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -86,7 +86,12 @@ async function setup(dual = false, measureSource?: string) {
     expect(result.data).toMatchObject({ status: 'received', accepted: false, merged: false });
     return store.getTask(receipt.taskId)!.worktreePath!;
   };
-  return { daemon, repo, store, ws, order, path, first, second, reviewer, call, intake, action, show, deliver, receive };
+  const attention = async () => {
+    const result = await call<WorkspacesAttentionResponse>(API_ROUTES.WORKSPACES_ATTENTION);
+    expect(result.status).toBe(200);
+    return result.data.workspaces.find(item => item.id === ws.id)!.items;
+  };
+  return { daemon, repo, store, ws, order, path, first, second, reviewer, call, intake, action, show, deliver, receive, attention };
 }
 
 describe('bounded external work orders', () => {
@@ -97,6 +102,10 @@ describe('bounded external work orders', () => {
     const receipt = await f.show();
     expect(receipt).toMatchObject({ status: 'dispatched', next: 'start_recipient', accepted: false, merged: false,
       waitingFor: { paneId: f.first, reason: 'stopped', role: 'dev' }, delivery: { status: 'queued' } });
+    const attention = await f.attention();
+    expect(attention).toMatchObject([{ kind: 'order', externalId: f.order.externalId, taskId: receipt.taskId,
+      next: 'start_recipient', waitingFor: { name: 'Dev A', reason: 'stopped' } }]);
+    expect(JSON.stringify(attention)).not.toMatch(/handoffId|git grep|Regression|text.txt|repoPath|signature/);
     expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
     const summary = f.store.listTasks(f.ws.id, { compact: true })[0]!;
     expect(summary.metadata).toEqual({ deliveryOrderId: f.order.externalId });
@@ -109,6 +118,11 @@ describe('bounded external work orders', () => {
     expect((await f.action('ack', body, f.first)).status).toBe(409);
     f.deliver(receipt.delivery.id);
     expect(await f.show()).toMatchObject({ status: 'dispatched', next: 'await_acknowledgement', accepted: false });
+    vi.spyOn(f.daemon.gitManager, 'assertCheckout').mockRejectedValueOnce(new Error('private checkout location'));
+    const unavailable = await f.attention();
+    expect(unavailable).toMatchObject([{ kind: 'order', status: 'unknown', next: 'inspect_without_resending',
+      blockers: expect.arrayContaining(['ORDER_GIT_UNKNOWN']) }]);
+    expect(JSON.stringify(unavailable)).not.toContain('private checkout location');
     expect((await f.action('ack', body, f.second)).status).toBe(403);
     expect((await f.action('ack', body)).status).toBe(403);
     expect((await f.action('retry', { ...body, reason: 'just in case' })).status).toBe(409);
@@ -127,6 +141,8 @@ describe('bounded external work orders', () => {
     const bad = { attemptId: original.attemptId, headSha: oldSha, summary: 'First attempt', risks: [] };
     const [one, two] = await Promise.all([f.action('submit', bad, f.first), f.action('submit', bad, f.first)]);
     expect(one.data).toMatchObject({ status: 'rework', verification: { passed: false }, acceptance: [{ outcome: 'failed' }] });
+    expect(one.data.blockers[0]).toBe('ORDER_CHECK_FAILED');
+    expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'rework', blockers: one.data.blockers }]);
     expect(one.data.verification!.id).toBe(two.data.verification!.id);
     expect(f.store.countHandoffs(f.ws.id, { taskId: original.taskId })).toBe(1);
     const retry = { attemptId: original.attemptId, developerPaneId: f.second, reason: 'Regression still fails' };
@@ -176,7 +192,14 @@ describe('bounded external work orders', () => {
       candidateSha: headSha, checks: 1, passed: 1, reviews: 2, approved: 2, risks: 1 }]);
     expect(home.digest.mergedCount).toBe(0);
     expect(JSON.stringify(home)).not.toContain('git grep');
+    const accepted = await f.attention();
+    expect(accepted).toMatchObject([{ kind: 'order', status: 'accepted', next: 'confirm_local_merge' }]);
+    expect(JSON.stringify(accepted)).not.toMatch(/Windows not exercised|Repaired|text.txt|Checked the fixture/);
+    writeFileSync(join(f.repo, 'unexpected.txt'), 'never leak this');
+    expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'blocked', blockers: expect.arrayContaining(['ORDER_TARGET_DIRTY']) }]);
+    rmSync(join(f.repo, 'unexpected.txt'));
     const advanced = commit(checkout, 'fixed version two');
+    expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'blocked', blockers: expect.arrayContaining(['ORDER_HEAD_CHANGED']) }]);
     expect((await readDelivery()).orders).toMatchObject([{ accepted: false, status: 'blocked', passed: 0 }]);
     expect(await f.show()).toMatchObject({ status: 'blocked', currentHeadSha: advanced, accepted: false, acceptance: [{ outcome: 'unknown' }] });
     const result = await f.call(API_ROUTES.task(f.ws.id, next.taskId) + '/merge', {
@@ -475,7 +498,9 @@ describe('reconfirming an untouched order after the target advances', () => {
 
   it('requires the inspected target, rotates the start token once and reruns protected checks against the new base', async () => {
     const f = await hold(true);
+    expect(await f.attention()).toMatchObject([{ kind: 'order', externalId: f.order.externalId, status: 'waiting', blockers: [] }]);
     const first = commit(f.repo, 'prior release', 'notes.md');
+    expect(await f.attention()).toMatchObject([{ kind: 'order', status: 'blocked', blockers: ['ORDER_BASE_CHANGED'] }]);
     const input = f.path + '/input';
     expect((await f.call(input)).data).toMatchObject({ result: 'compatible', fromSha: f.fromSha, toSha: first, paths: ['notes.md'] });
     const target = commit(f.repo, 'second release', 'notes.md');
@@ -628,6 +653,11 @@ describe('work plan intake and advancement', () => {
     const next = { stepId: f.finish.externalId, baseSha: approved.headSha };
     expect((await f.call(f.path + '/advance', next)).status).toBe(409);
     const head = await f.merge(approved);
+    expect(await f.attention()).toMatchObject([{ kind: 'plan', externalId: f.plan.externalId,
+      status: 'ready', nextStepId: f.finish.externalId }]);
+    await f.call(f.path + '/pause', {});
+    expect(await f.attention()).toEqual([]);
+    await f.call(f.path + '/resume', {});
     expect((await f.call(f.path)).data).toMatchObject({ status: 'ready', expectedBaseSha: head, nextStepId: f.finish.externalId });
     expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
     expect((await f.call(f.path + '/advance', { ...next, baseSha: f.plan.baseSha })).status).toBe(409);
@@ -689,6 +719,33 @@ describe('work plan intake and advancement', () => {
     for (const bad of ['kind=orders&before=studio.plan', 'kind=plans&q=a&q=b', 'kind=other', 'kind=plans&q=' + 'a'.repeat(161)]) {
       expect((await read(bad)).status).toBe(400);
     }
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+  });
+
+  it('finds every stale input outside overview limits once per order, without starting or reading Git per row', async () => {
+    const f = await setupPlan();
+    const busy = f.store.createTask(f.ws.id, { title: 'Other work', status: 'active' })!;
+    await f.call(f.collection, f.plan);
+    for (let i = 0; i < 42; i++) {
+      const result = await f.intake({ ...f.order, externalId: 'queued-' + i });
+      expect(result.data.status).toBe('waiting');
+    }
+    expect(await f.attention()).toEqual([]);
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    commit(f.repo, 'a later change', 'docs.md');
+    const reads = vi.spyOn(f.daemon.gitManager, 'getHeadSha');
+    const capacity = vi.spyOn(f.store, 'orderLaneOccupied');
+    const items = await f.attention();
+    expect(items).toHaveLength(43);
+    expect(items.every(item => item.kind === 'order' && item.blockers.includes('ORDER_BASE_CHANGED'))).toBe(true);
+    expect(items).toContainEqual(expect.objectContaining({ externalId: f.order.externalId }));
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(capacity).toHaveBeenCalledTimes(1);
+    reads.mockRejectedValueOnce(new Error('do not forward this private path'));
+    const unknown = await f.attention();
+    expect(unknown).toHaveLength(43);
+    expect(unknown.every(item => item.kind === 'order' && item.blockers.includes('ORDER_GIT_UNKNOWN'))).toBe(true);
+    expect(JSON.stringify(unknown)).not.toContain('private path');
     expect(f.store.countHandoffs(f.ws.id)).toBe(0);
   });
 

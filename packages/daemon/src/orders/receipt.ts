@@ -25,6 +25,7 @@ function classify(
   if (current.phase === 'dispatching' || current.phase === 'checking' ||
       delivery.status === 'unconfirmed' || delivery.status === 'unknown' || reviewers.some(r =>
         r.delivery.status === 'unconfirmed' || r.delivery.status === 'unknown')) return ['unknown', 'inspect_without_resending'];
+  if (blockers.includes('ORDER_GIT_UNKNOWN')) return ['unknown', 'inspect_without_resending'];
   if (current.phase === 'blocked' || blockers.some(b => ['ORDER_POLICY_CHANGED', 'ORDER_BASE_CHANGED',
     'ORDER_REVIEWER_CHANGED', 'ORDER_CLOSED', 'ORDER_OWNER_CHANGED'].includes(b))) return ['blocked', 'resolve_blocker'];
   if (delivery.status === 'failed' || delivery.status === 'cancelled') return ['blocked', 'check_assignment'];
@@ -33,7 +34,6 @@ function classify(
   }
   if (!current.receivedAt) return ['dispatched', delivery.status === 'delivered' ? 'await_acknowledgement' : 'check_delivery'];
   if (!current.submission) return ['received', 'await_submission'];
-  if (blockers.includes('ORDER_GIT_UNKNOWN')) return ['unknown', 'inspect_without_resending'];
   if (blockers.includes('ORDER_HEAD_CHANGED') || blockers.includes('WORKTREE_DIRTY')) return ['blocked', 'inspect_candidate'];
   if (blockers.includes('UNRESOLVED_USER_REQUIREMENT')) return ['blocked', 'resolve_requirements'];
   if (reviewers.some(v => v.delivery.status === 'failed' || v.delivery.status === 'cancelled')) return ['blocked', 'check_review_delivery'];
@@ -58,10 +58,16 @@ export function unstartedOrder(store: DaemonStore, order: OrderRecord, task: Tas
     !Object.keys(current.requests).length && store.countHandoffs(order.workspaceId, { taskId: task.id }) === 0;
 }
 
+export interface WaitingInputSnapshot {
+  head: (branch: string) => Promise<string>;
+  laneOccupied: () => boolean;
+}
+
 /** Read evidence from the persisted attempt and the live repository.
  * Snapshot races are retried once, never answered with a stale pass. */
 export async function readOrderReceipt(
-  store: DaemonStore, git: GitManager, workspace: WorkspaceConfig, record: OrderRecord, retry = true,
+  store: DaemonStore, git: GitManager, workspace: WorkspaceConfig, record: OrderRecord,
+  waiting?: WaitingInputSnapshot, retry = true,
 ): Promise<OrderReceipt> {
   const { current, taskId, workspaceId, targetBranch } = record;
   const contract = executionContract(record);
@@ -89,11 +95,14 @@ export async function readOrderReceipt(
     if (!orderPolicyCurrent(record, workspace, verificationPolicy(workspace))) blockers.add('ORDER_POLICY_CHANGED');
     if (awaitingInput(record)) {
       try {
-        observedTarget = await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch);
+        observedTarget = await (waiting?.head(targetBranch) ?? git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch));
         if (targetBranch !== workspace.defaultBranch || observedTarget !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
       } catch { blockers.add('ORDER_GIT_UNKNOWN'); }
       if (record.plan && store.getPlan(record.plan.externalId)?.paused) blockers.add('PLAN_PAUSED');
-      if (store.orderLaneOccupied(workspace.id, task.id)) blockers.add('LANE_BUSY');
+      // An unstarted inbox order cannot occupy its own lane. The report can
+      // share this answer across a queue, but actions always run a fresh check.
+      const occupied = waiting && task.status === 'inbox' ? waiting.laneOccupied() : store.orderLaneOccupied(workspace.id, task.id);
+      if (occupied) blockers.add('LANE_BUSY');
     }
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
     if (current.phase === 'baseline' && !store.runningOrderChecks.has(current.id)) blockers.add('BASELINE_UNCONFIRMED');
@@ -138,7 +147,7 @@ export async function readOrderReceipt(
   const latestWorkspace = store.getWorkspace(workspaceId);
   if (!fresh || !latestWorkspace || fresh.revision !== record.revision || latestTask?.updatedAt !== task?.updatedAt ||
       latestWorkspace.updatedAt !== workspace.updatedAt) {
-    if (retry && fresh && latestWorkspace) return readOrderReceipt(store, git, latestWorkspace, fresh, false);
+    if (retry && fresh && latestWorkspace) return readOrderReceipt(store, git, latestWorkspace, fresh, undefined, false);
     blockers.add('ORDER_GIT_UNKNOWN');
   }
   if (merged && (!measurementsPassed(contract, current.measurements, candidate!) || !current.receivedAt || current.phase !== 'review' || current.verification?.headSha !== candidate ||

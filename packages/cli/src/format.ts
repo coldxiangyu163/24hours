@@ -286,7 +286,16 @@ export function formatWorkspaceAttention(data: WorkspacesAttentionResponse): str
     .sort((a, b) => compareWorkspaceAttention(a.item, b.item));
   if (!rows.length) return 'No pending items.';
   return rows.map(({ ws, item }) => {
+    if (item.kind === 'plan') {
+      const action = item.nextStepId ? 'next=' + item.nextStepId : item.blockers[0];
+      return singleLine(`${ws.name} (${ws.id}) | plan ${item.status} ${action} | ${item.title} (${item.externalId})`);
+    }
     const label = 'paneId' in item ? item.name : (item.seq ? '#' + item.seq + ' ' : '') + item.title;
+    if (item.kind === 'order') {
+      const reason = item.waitingFor ? item.waitingFor.reason + ' -> ' + item.waitingFor.name
+        : item.blockers[0] || (item.status === 'waiting' ? 'start' : item.next);
+      return singleLine(`${ws.name} (${ws.id}) | order ${item.status} ${reason} | ${label} (${item.externalId}, ${item.taskId})`);
+    }
     const reason = item.kind === 'delivery' ? `${item.withdrawn ? 'withdrawn' : item.status} -> ${item.recipient}`
       : item.kind === 'requirement' ? `requirement (${item.reason})` : item.kind;
     const id = 'paneId' in item ? item.paneId : item.taskId;

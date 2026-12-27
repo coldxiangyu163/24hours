@@ -265,9 +265,15 @@ function Workbench() {
     setInboxPosition(null);
     setNavigationDialog('inbox');
   }, []);
-  const inboxReturn = useMemo(() => inboxPosition
-    ? { position: inboxPosition, open: () => setNavigationDialog('inbox') }
-    : null, [inboxPosition]);
+  const inboxReturn = useMemo(() => inboxPosition && ({
+    position: inboxPosition,
+    open: () => {
+      // Keep the search position, never the confirmation on the plan it opened.
+      if (inboxPosition.planId) setInboxPosition({ ...inboxPosition, planId: undefined });
+      setNavigationDialog('inbox');
+    },
+    dismiss: () => setInboxPosition(null),
+  }), [inboxPosition]);
   const closeNavigationDialog = useCallback(() => setNavigationDialog(null), []);
   const closeInbox = (position?: InboxPosition) => {
     setInboxPosition(position ?? null);

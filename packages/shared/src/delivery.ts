@@ -20,6 +20,25 @@ export type DeliveryPlan = Pick<PlanReceipt,
   'externalId' | 'goal' | 'status' | 'expectedBaseSha' | 'nextStepId' | 'activeStepId' | 'blockers' |
   'autoAdvanceOnMerge' | 'paused'> & { completed: number; total: number; taskId?: string };
 
+export function needsOrderDecision(order: Pick<DeliveryItem, 'waitingFor' | 'status' | 'blockers'>) {
+  return !!order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status) ||
+    order.status === 'waiting' && !order.blockers.length;
+}
+
+export function needsPlanDecision(plan: Pick<DeliveryPlan, 'paused' | 'status'>, activeStepNeedsDecision: boolean) {
+  return !plan.paused && (plan.status === 'ready' || plan.status === 'blocked' && !activeStepNeedsDecision);
+}
+
+export function summarizePlan(plan: PlanReceipt): DeliveryPlan {
+  return {
+    externalId: plan.externalId, goal: plan.goal, status: plan.status, expectedBaseSha: plan.expectedBaseSha,
+    nextStepId: plan.nextStepId, activeStepId: plan.activeStepId, paused: plan.paused,
+    autoAdvanceOnMerge: plan.autoAdvanceOnMerge, blockers: plan.blockers,
+    completed: plan.steps.filter(s => s.status === 'merged').length, total: plan.steps.length,
+    taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,
+  };
+}
+
 export const DELIVERY_RECORD_PAGE_SIZE = 8;
 
 /** Newest first, across the workspace lifetime. A cursor is the last visible business ID. */

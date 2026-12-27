@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Find actionable orders and plans in **Pending items** and `24h workspaces attention`. Look up older steps by ID, verify the current candidate and return to the same search without relaunching work.
 - Add multiple pass conditions and numerical before-and-after measurements in order and plan forms. Check protected test files in Git during preview and inspect the specific cause of a blocked merge.
 
 - Create a multi-step plan from a list in Delivery. Inspect dependencies, resolve overlapping file scope and copy the validated JSON before confirming. Recover interrupted imports with a read-only lookup after reloading.

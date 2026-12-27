@@ -13,7 +13,7 @@ import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes, reviewKey } from './evidence.js';
 import { rulesForOrder } from './memory.js';
 import { candidateMeasurements, measurementsPassed } from './measurements.js';
-import { readOrderReceipt, unstartedOrder } from './receipt.js';
+import { readOrderReceipt, unstartedOrder, type WaitingInputSnapshot } from './receipt.js';
 
 export type Services = Pick<DaemonRouteContext, 'store' | 'orchestrator' | 'gitManager' | 'wsHub' | 'ptyManager'>;
 type Actor = { paneId: string; hookToken: string };
@@ -79,8 +79,8 @@ export class WorkOrderService {
     return order;
   }
 
-  async receipt(ws: WorkspaceConfig, id: string) {
-    const receipt = await readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id));
+  async receipt(ws: WorkspaceConfig, id: string, waiting?: WaitingInputSnapshot) {
+    const receipt = await readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id), waiting);
     if (!['dispatched', 'received', 'review'].includes(receipt.status)) return receipt;
     const needs: { member: OrderMember; delivery: OrderReceipt['delivery']; role: 'dev' | 'review' | 'advisor' }[] =
       receipt.execution ? receipt.reviewers.filter(r => !r.decision).map(r => ({ ...r, role: 'review' })) :

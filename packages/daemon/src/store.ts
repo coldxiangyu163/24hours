@@ -967,6 +967,10 @@ export class DaemonStore {
   deliveryIds(workspaceId: string, kind: 'orders' | 'plans', query: string, before?: string) {
     return orders.deliveryIds(this.ctx, workspaceId, kind, query, before);
   }
+  unpausedPlanIds(workspaceId: string) {
+    return this.stmt('SELECT external_id FROM work_plans WHERE workspace_id = ? AND paused = 0 ORDER BY rowid DESC')
+      .all(workspaceId).map(row => String(row.external_id));
+  }
   openOrderIds(workspaceId: string, limit: number) {
     return this.stmt(`SELECT o.external_id FROM work_orders o JOIN tasks t ON t.id = o.task_id
       WHERE o.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'
@@ -974,7 +978,7 @@ export class DaemonStore {
       .all(workspaceId, limit).map(row => String(row.external_id));
   }
 
-  orderLaneOccupied(workspaceId: string, taskId: string) {
+  orderLaneOccupied(workspaceId: string, taskId = '') {
     return !!this.stmt(`SELECT 1 FROM tasks WHERE workspace_id = ? AND id <> ?
       AND archived = 0 AND status IN ('active', 'review', 'ready') LIMIT 1`).get(workspaceId, taskId) ||
       !!this.stmt(`SELECT 1 FROM work_orders o JOIN tasks t ON t.id = o.task_id WHERE o.workspace_id = ?

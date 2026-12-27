@@ -5,12 +5,22 @@ import { getUnresolvedUserRequirementFeedback, type UserFeedbackEntry } from './
 import { shouldEscalateReview } from './validation.js';
 
 const attentionPriority = {
-  blocked: 0, waiting_input: 1, merge_recovery: 2, requirement: 3, delivery: 4, merge_ready: 5, escalated: 6,
+  blocked: 0, waiting_input: 1, merge_recovery: 2, requirement: 3, delivery: 4, order: 4, plan: 4,
+  merge_ready: 5, escalated: 6,
 } satisfies Record<WorkspaceAttentionItem['kind'], number>;
 
+function priority(item: WorkspaceAttentionItem) {
+  if (item.kind === 'order') {
+    if (item.status === 'unknown') return attentionPriority.merge_recovery;
+    if (item.status === 'accepted') return attentionPriority.merge_ready;
+  }
+  return attentionPriority[item.kind];
+}
+
 export function compareWorkspaceAttention(a: WorkspaceAttentionItem, b: WorkspaceAttentionItem) {
-  const waitingForStart = (item: WorkspaceAttentionItem) => Number(item.kind === 'delivery' && item.status === 'queued');
-  return attentionPriority[a.kind] - attentionPriority[b.kind] || waitingForStart(a) - waitingForStart(b) ||
+  const waitingForStart = (item: WorkspaceAttentionItem) => Number(item.kind === 'delivery' && item.status === 'queued' ||
+    item.kind === 'order' && item.status === 'waiting' || item.kind === 'plan' && item.status === 'ready');
+  return priority(a) - priority(b) || waitingForStart(a) - waitingForStart(b) ||
     ('updatedAt' in b ? b.updatedAt : '').localeCompare('updatedAt' in a ? a.updatedAt : '');
 }
 
