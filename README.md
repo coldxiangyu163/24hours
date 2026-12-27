@@ -38,6 +38,7 @@ Suppose you assign a developer to restore unsent drafts after a disconnect. Late
 | What do you need to know? | Where to look |
 | --- | --- |
 | What did the team deliver? | Open **Delivery** for recent merges, accepted candidates, outstanding decisions and team availability. The house icon makes it this workspace's startup view on the current device. |
+| What is holding up a plan? | Open **Delivery evidence** to find pending reviewers, outstanding requirements and approvals for the current commit. Compare the recorded result with the checkout at capture. |
 | Which project needs me? | Open **Pending items** in the sidebar when you have multiple workspaces, or use the command palette. Search by order or step ID. Open a plan, task or terminal, then return to your filters and reading position. |
 | Where did I leave off? | Search for **draft** in the command palette to find drafts in this window by workspace or saved task title. Use **Start another task** to capture something urgent while keeping a longer draft. |
 | Who got the message? | Choose a recipient when creating a task. Open the terminal’s queue count to inspect and withdraw a message before writing starts. Other messages and the worktree stay in place. |
@@ -170,7 +171,11 @@ See [skills/24hours/SKILL.md](skills/24hours/SKILL.md) for the complete command 
 
 Open **Delivery → New order** to choose an outcome, exact files, required check, developer and independent reviewers. Choose **Import work** for an existing studio order or a dependency plan. The workbench shows the input revision, measured results, remaining risks and whether anything has actually merged.
 
-Choose **New plan** to split a pasted list into steps and set the files, checks, owner and dependencies for each. Confirmation creates only the first task. Automatic starts are off by default.
+Choose **New plan** to split a pasted list into steps and set the files, checks, owner and dependencies for each. Confirmation creates only the first task. Automatic starts are off by default. A step can have several pass conditions. For a measurable regression, pin the test files, metric and threshold to reproduce the failure before checking the fix.
+
+Open **Delivery evidence** on a plan to compare approved candidates with the actual local merges. A squash typically changes the commit ID. The next step starts from the integrated result. The workbench flags later commits, uncommitted files and a different checked-out branch.
+
+[See a plan receipt](docs/assets/delivery/plan-evidence-en.png) · [Mobile view](docs/assets/delivery/plan-evidence-phone.png)
 
 [Read the integration guide](examples/studio/README.md) · [Open the order template](examples/studio/order.json) · [Plan template](examples/studio/plan.json) · [See the delivery overview](docs/assets/delivery/home-en.png)
 
@@ -180,6 +185,8 @@ Set `ORDER_ID` to the external business ID and `WORKSPACE_ID` to its workspace, 
 
 ```sh
 24h orders show "$ORDER_ID" --json -w "$WORKSPACE_ID"
+# For a multi-step plan, set PLAN_ID to its business ID to read all issued receipts
+24h plans evidence "$PLAN_ID" --json -w "$WORKSPACE_ID"
 24h delivery --since 168 --json -w "$WORKSPACE_ID"
 24h delivery --since 168 --issues --json -w "$WORKSPACE_ID"
 ```
