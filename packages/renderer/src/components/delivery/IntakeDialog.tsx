@@ -1,16 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CircleCheck, FileJson, GitBranch, X } from 'lucide-react';
+import { CircleCheck, FileJson, GitBranch, Save, Trash2, X } from 'lucide-react';
 import {
   ORDER_SCHEMA, PLAN_SCHEMA, canReceiveTaskPrompt, parseWorkOrder, parseWorkPlan,
-  type IntakeResult, type WorkspaceConfig,
+  type IntakeResult, type WorkspaceConfig, type ResourceReport,
 } from '@24hours/shared';
 import { apiClient, ApiClientError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/appStore';
 import { CopyButton } from '../common/CopyButton';
 import { ModalShell } from '../common/ModalShell';
-import { amber, field, green, outline, primary, small } from './styles';
+import { useOrderForm } from './useOrderForm';
+import { OrderForm } from './OrderForm';
+import { amber, button, field, green, outline, primary, small } from './styles';
 
 const MAX_SIZE = 1024 * 1024;
 type Document = IntakeResult['document'];
@@ -91,12 +93,20 @@ function Preview({ result }: { result: IntakeResult }) {
 interface Props {
   workspace: WorkspaceConfig;
   headSha?: string;
+  initialMode?: 'form' | 'json';
+  repositoryPrefix?: string;
+  resources?: ResourceReport;
   onClose: () => void;
   onTask: (id: string) => void;
   refresh: () => void;
 }
 
-export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: Props) {
+export function IntakeDialog({ workspace, headSha, initialMode = 'json', repositoryPrefix, resources, onClose, onTask, refresh }: Props) {
+  const [mode, setMode] = useState(initialMode);
+  const [discard, setDiscard] = useState(false);
+  const goalRef = useRef<HTMLTextAreaElement>(null);
+  const editor = useOrderForm(workspace, headSha, () => setProblem(undefined));
+  const compose = mode === 'form';
   const { t } = useI18n();
   const title = useId();
   const input = useRef<HTMLTextAreaElement>(null);
@@ -109,13 +119,31 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const done = result && result.stage !== 'preview';
+  const fieldError = compose && problem?.startsWith('order.compose.') ? problem : undefined;
   const id = workspace.id;
   const active = (ticket: number) => token.current === ticket && useAppStore.getState().activeWorkspaceId === id;
   useEffect(() => () => { token.current++; }, []);
   useEffect(() => {
     if (body.current) body.current.scrollTop = 0;
     if (result) body.current?.focus({ preventScroll: true });
-  }, [result]);
+    else (compose ? goalRef : input).current?.focus({ preventScroll: true });
+  }, [result, compose]);
+  useEffect(() => {
+    const viewport = body.current;
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement) || !viewport.contains(field) ||
+          !field.matches('textarea, input, select')) return;
+      const rect = field.getBoundingClientRect();
+      const bounds = viewport.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+        viewport.scrollTop += rect.top - bounds.top - 8;
+      }
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, []);
   const load = async (source?: File) => {
     if (!source) return;
     const ticket = ++token.current;
@@ -128,13 +156,20 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
   };
   const submit = async () => {
     if (busy || done) return;
-    if (new TextEncoder().encode(text).length > MAX_SIZE) { setProblem('order.intake.fileError'); return; }
+    if (!compose && new TextEncoder().encode(text).length > MAX_SIZE) { setProblem('order.intake.fileError'); return; }
     let doc: Document;
     let plan = false;
     try {
-      const raw = JSON.parse(text);
-      plan = raw?.schema === PLAN_SCHEMA;
-      doc = plan ? parseWorkPlan(raw) : parseWorkOrder(raw);
+      if (result) doc = result.document;
+      else if (compose) {
+        const validated = editor.validate();
+        if (typeof validated === 'string') { setProblem(validated); return; }
+        doc = validated;
+      } else {
+        const raw = JSON.parse(text);
+        plan = raw?.schema === PLAN_SCHEMA;
+        doc = plan ? parseWorkPlan(raw) : parseWorkOrder(raw);
+      }
     } catch { setProblem(plan ? 'order.intake.badPlan' : 'order.intake.malformed'); return; }
     const ticket = ++token.current;
     if (!active(ticket)) return;
@@ -148,7 +183,10 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
       }
       setUncertain(false);
       setResult(next);
-      if (next.stage !== 'preview') refresh();
+      if (next.stage !== 'preview') {
+        if (compose) editor.reset();
+        refresh();
+      }
     };
     setBusy(true);
     setProblem(undefined);
@@ -159,6 +197,7 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
       if (!active(ticket)) return;
       if (e instanceof ApiClientError && errors[e.code]) {
         setProblem(errors[e.code]);
+        refresh();
         setResult(undefined);
         setUncertain(false);
       } else if (stamp) {
@@ -173,15 +212,27 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
   };
   return createPortal(
     <ModalShell open testId="intake-dialog" ariaLabelledBy={title} ariaBusy={busy} onClose={onClose}
-      closeOnBackdropClick={false} initialFocusRef={input} stopKeyPropagation
-      panelClassName="@container flex max-h-[calc(100dvh-3rem)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
-        <h2 id={title} className="min-w-0 text-sm font-semibold leading-snug">{t('order.intake.title')}</h2>
+      closeOnBackdropClick={false} initialFocusRef={compose ? goalRef : input} stopKeyPropagation
+      panelClassName="delivery-intake @container flex max-h-[calc(100dvh-3rem)] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xl">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+        <h2 id={title} className="min-w-0 text-sm font-semibold leading-snug">{t(compose ? 'order.compose.title' : 'order.intake.title')}</h2>
         <button type="button" className={outline} aria-label={t('common.close')} onClick={onClose}><X className="size-4" aria-hidden /></button>
-      </div>
-      <div className="focus-ring-inset min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]" ref={body} tabIndex={-1}>
+      </header>
+      <div className="delivery-intake-body focus-ring-inset min-h-0 space-y-3 overflow-y-auto overscroll-contain p-4 [overflow-wrap:anywhere]" ref={body}
+        role={result && !done ? 'region' : undefined} aria-label={result && !done ? t('order.intake.preview') : undefined}
+        tabIndex={result && !done ? 0 : -1}>
         <p className={small}>{workspace.name} · {workspace.repoPath}</p>
-        {!result ? <>
+        {!result && <div role="group" aria-label={t('order.compose.title')} className="flex flex-wrap gap-1">
+          {(['form', 'json'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value}
+            className={button + ' text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-[var(--accent-fg)]'}
+            data-testid={'intake-mode-' + value} disabled={busy} onClick={() => {
+              token.current++; setMode(value); setProblem(undefined); setDiscard(false);
+            }}>
+            {t(value === 'json' ? 'order.compose.json' : editor.dirty && !compose ? 'order.compose.draft' : 'order.compose.form')}
+          </button>)}
+        </div>}
+        {!result && compose ? <OrderForm state={editor} workspace={workspace} headSha={headSha} repositoryPrefix={repositoryPrefix}
+          resources={resources} goalRef={goalRef} disabled={busy} onClose={onClose} error={fieldError} /> : !result ? <>
           <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{t('order.intake.help')}</p>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" disabled={busy} className={outline} onClick={() => file.current?.click()}>
@@ -204,9 +255,28 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
             {t(result.stage === 'existing' ? 'order.intake.kept' : result.waiting ? 'order.intake.waiting' : 'order.intake.follow')}
           </p>
         </div> : <Preview result={result} />}
-        {problem && <p role="alert" className={'text-xs ' + amber}>{t(problem)}</p>}
+
       </div>
-      <div className="flex max-h-[42%] shrink-0 flex-wrap items-center justify-end gap-2 overflow-y-auto border-t border-[var(--border-subtle)] px-4 py-3">
+      <footer className="flex max-h-[42%] shrink-0 flex-wrap items-center justify-end gap-2 overflow-y-auto border-t border-[var(--border-subtle)] px-4 py-3">
+        {problem && !fieldError && <p role="alert" className={'basis-full text-xs ' + amber}>{t(problem)}</p>}
+        {compose && editor.dirty && !result && !busy && <>
+          {discard && <span role="alert" className={'basis-full text-xs ' + amber}>{t('order.compose.clear')}</span>}
+          <button type="button" className={outline + ' mr-auto @max-[20rem]:px-1.5'} data-testid="compose-discard"
+            aria-label={t(discard ? 'order.memory.confirm' : 'order.compose.discard')}
+            title={t(discard ? 'order.memory.confirm' : 'order.compose.discard')} onClick={() => {
+            if (!discard) { setDiscard(true); return; }
+            editor.reset(); setDiscard(false); setProblem(undefined); goalRef.current?.focus();
+          }}>{discard ? t('order.memory.confirm') : <>
+            <Trash2 aria-hidden className="size-3.5" /><span className="hidden @[24rem]:inline">{t('order.compose.discard')}</span>
+          </>}</button>
+          <button type="button" className={outline + ' @max-[20rem]:px-1.5'} data-testid="compose-keep" aria-label={t(discard ? 'common.cancel' : 'order.compose.keep')}
+            title={t(discard ? 'common.cancel' : 'order.compose.keep')} onClick={() => discard ? setDiscard(false) : onClose()}>
+            {discard ? t('common.cancel') : <>
+              <Save className="size-3.5 @[17rem]:hidden" aria-hidden />
+              <span className="hidden @[17rem]:inline">{t('order.compose.keep')}</span>
+            </>}
+          </button>
+        </>}
         {uncertain && <p role="status" className={'basis-full text-xs ' + amber}>{t(busy ? 'order.intake.connection' : 'order.intake.unconfirmed')}</p>}
         {busy && !uncertain && <span role="status" className={small + ' mr-auto'}>{t(result ? 'order.intake.importing' : 'common.loading')}</span>}
         {!done && result && !uncertain && <button type="button" disabled={busy} className={outline}
@@ -215,11 +285,12 @@ export function IntakeDialog({ workspace, headSha, onClose, onTask, refresh }: P
           <button type="button" className={outline} data-testid="intake-close" onClick={onClose}>{t('common.close')}</button>
           {result.taskId && <button type="button" className={primary} data-testid="intake-open-task"
             onClick={() => { onClose(); onTask(result.taskId!); }}>{t('order.intake.view')}</button>}
-        </> : <button type="button" className={primary} disabled={busy || !text.trim()} data-testid="intake-submit" onClick={() => void submit()}>
+        </> : !discard && <button type="button" className={primary}
+          disabled={busy || (!result && (compose ? !editor.ready || editor.stale : !text.trim()))} data-testid="intake-submit" onClick={() => void submit()}>
           {t(uncertain ? 'order.intake.reconcile' : result?.document.schema === PLAN_SCHEMA && result.document.autoAdvanceOnMerge
             ? 'order.intake.confirmAuto' : result ? 'order.intake.confirm' : 'order.intake.preview')}
         </button>}
-      </div>
+      </footer>
     </ModalShell>, document.body,
   );
 }

@@ -789,3 +789,18 @@ it('uses a durable rejection after interruption between verdict and order phase 
   expect((await f.action('retry', { attemptId: first.attemptId, reason: 'Fix the layout' })).data)
     .toMatchObject({ attempt: 2, history: [{ outcome: 'ORDER_CHANGES_REQUESTED' }] });
 });
+
+it('keeps paths relative to the actual repository and refuses a read-only developer before creating a task', async () => {
+  const f = await setup();
+  const nested = join(f.repo, 'apps', 'desktop');
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(nested, 'text.txt'), 'different');
+  git(f.repo, 'add', '--', 'apps/desktop/text.txt');
+  git(f.repo, 'commit', '-m', 'nested package');
+  const workspace = f.store.createWorkspace({ name: 'Desktop', repoPath: nested, panes: [], worktreeEnabled: true });
+  const home = await f.call<DeliveryOverview>(API_ROUTES.delivery(workspace.id));
+  expect(home.data.repositoryPrefix).toBe('apps/desktop/');
+  f.store.updatePane(f.ws.id, f.first, { permissionScope: 'read-only' });
+  expect((await f.intake({ ...f.order, baseSha: git(f.repo, 'rev-parse', 'HEAD') })).status).toBe(400);
+  expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+});

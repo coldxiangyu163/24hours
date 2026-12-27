@@ -1022,6 +1022,13 @@ export class GitManager {
     }
   }
 
+  async repositoryPrefix(repo: string): Promise<string | undefined> {
+    const result = await this.gitRead(repo, ['rev-parse', '--show-prefix']);
+    if (result.exitCode !== 0) return;
+    const prefix = result.stdout.replace(/\r?\n$/, '');
+    return !prefix || prefix.endsWith('/') && validOrderPath(prefix.slice(0, -1)) ? prefix : undefined;
+  }
+
   async noteFilesExist(repo: string, head: string, paths: string[]) {
     if (!fullOrderSha(head) || !paths.length || !paths.every(validOrderPath)) return false;
     const tree = await this.gitRead(repo, ['ls-tree', '--full-tree', '-z', head, '--', ...paths]);

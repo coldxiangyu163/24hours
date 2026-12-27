@@ -48,16 +48,16 @@ function ResourceForm({ member, workspaceId, onClose, refresh }: {
   return <form data-testid="resource-form" className="space-y-2.5 rounded-lg border border-[var(--border-default)] p-3"
     onSubmit={e => { e.preventDefault(); void save(); }}>
     <p className={small}>{t('order.home.profileHelp')}</p>
-    <label className="block space-y-1"><span>{t('order.home.skill')}</span>
+    <label className="flex flex-col gap-1.5"><span>{t('order.home.skill')}</span>
       <input className={field} autoFocus data-testid="profile-skills" placeholder={t('order.home.filterSkills')} value={skills} onChange={e => setSkills(e.target.value)} />
     </label>
-    <label className="block space-y-1"><span>{t('order.home.channel')}</span>
+    <label className="flex flex-col gap-1.5"><span>{t('order.home.channel')}</span>
       <input className={field} data-testid="profile-channel" value={channel} onChange={e => setChannel(e.target.value)} />
     </label>
-    <label className="block space-y-1"><span>{t('order.home.quotaCount')}</span>
+    <label className="flex flex-col gap-1.5"><span>{t('order.home.quotaCount')}</span>
       <input className={field} type="number" min="0" step="1" data-testid="profile-remaining" value={remaining} onChange={e => setRemaining(e.target.value)} />
     </label>
-    <label className="block space-y-1"><span>{t('order.home.quotaEnd')}</span>
+    <label className="flex flex-col gap-1.5"><span>{t('order.home.quotaEnd')}</span>
       <input className={field} type="datetime-local" data-testid="profile-end" value={end} onChange={e => setEnd(e.target.value)} />
     </label>
     {(stale || problem) && <p role="alert" className={amber}>{t(stale ? 'order.home.profileChanged' : `order.home.${problem!}`)}</p>}

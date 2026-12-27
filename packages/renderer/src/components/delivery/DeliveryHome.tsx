@@ -71,7 +71,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const startupKey = useAppStore(s => deliveryStartKey(s, workspace.id));
   const [pinned, setPinned] = useState(() => readStorage(startupKey) === '1');
   const [prefError, setPrefError] = useState(false);
-  const [intake, setIntake] = useState(false);
+  const [intake, setIntake] = useState<'form' | 'json'>();
   const [hours, setHours] = useState<24 | 168>(24);
   const { data, refresh, busy, error } = useDelivery(workspace.id, hours);
   const tasks = useAppStore(s => s.tasks);
@@ -173,7 +173,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   ] as const;
   return <>
     <section className="@container flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] [overflow-wrap:anywhere]"
-      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || intake}>
+      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || !!intake}>
       <div className="mx-auto max-w-[80rem] space-y-4 px-3 py-4 @[36rem]:px-6 @[36rem]:py-6 @[62rem]:px-9">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="min-w-0 flex-1">
@@ -200,7 +200,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
             </div>
             {prefError && <span role="alert" className={amber + ' text-xs'}>{t('order.home.prefFailed')}</span>}
           </div>
-            <button type="button" onClick={() => setIntake(true)} data-testid="delivery-import" aria-haspopup="dialog"
+            <button type="button" onClick={() => setIntake('json')} data-testid="delivery-import" aria-haspopup="dialog"
               aria-label={t('order.intake.open')} title={t('order.intake.open')}
               className={primary + ' @max-[22rem]:px-1.5'}>
               <Upload className="size-3.5" aria-hidden /><span className="hidden @[22rem]:inline">{t('order.intake.open')}</span>
@@ -267,7 +267,11 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                 </p>}
               </section>
               <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-accepted">
-                <h3 className={heading}>{t('order.home.accepted')}</h3>
+                <h3 className={heading}>{t('order.home.accepted')}
+                  <button type="button" className={soft + ' -my-1 ml-auto'} data-testid="delivery-compose" onClick={() => setIntake('form')}>
+                    {t('order.compose.new')}
+                  </button>
+                </h3>
                 {accepted.length ? <Rows>{accepted.map(showOrder)}</Rows> :
                   <p className={small + ' px-4 pb-4'}>{t('order.home.noneAccepted')}</p>}
               </section>
@@ -319,8 +323,9 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
         </>}
       </div>
     </section>
-    {intake && <IntakeDialog workspace={workspace} headSha={data?.memory.headSha}
-      onClose={() => setIntake(false)} onTask={openTask} refresh={refresh} />}
+    {intake && <IntakeDialog workspace={workspace} headSha={data?.memory.headSha} initialMode={intake}
+      repositoryPrefix={data?.repositoryPrefix} resources={data?.resources}
+      onClose={() => setIntake(undefined)} onTask={openTask} refresh={refresh} />}
     {selected && <TaskDetailDrawer task={selected} initialAction={selection?.feedback ? 'feedback' : null}
       onClose={() => { setSelection(undefined); refresh(); }} />}
   </>;

@@ -88,7 +88,7 @@ export function MemoryPanel({ memory, failures, refresh, openTask }: Props) {
     </h3>
     {editing && value && <form className="space-y-3 border-b border-[var(--border-subtle)] px-4 pb-4 text-xs text-[var(--text-secondary)]"
       data-testid="memory-form" onSubmit={e => { e.preventDefault(); void save(); }}>
-      <label className="block space-y-1.5">
+      <label className="flex flex-col gap-1.5">
         <span>{t('order.memory.type')}</span>
         <select className={field} disabled={saving} value={value.kind} data-testid="memory-kind"
           onChange={e => setValue({ ...value, kind: e.target.value as Draft['kind'] })}>
@@ -96,17 +96,17 @@ export function MemoryPanel({ memory, failures, refresh, openTask }: Props) {
         </select>
       </label>
       {value.kind === 'rule' && <p className={amber}>{t('order.memory.ruleWarning')}</p>}
-      <label className="block space-y-1.5">
+      <label className="flex flex-col gap-1.5">
         <span>{t('order.memory.text')}</span>
         <textarea required maxLength={1200} autoFocus className={field} value={value.text} disabled={saving} rows={3}
           data-testid="memory-text" onChange={e => setValue({ ...value, text: e.target.value })} />
       </label>
-      <label className="block space-y-1.5">
+      <label className="flex flex-col gap-1.5">
         <span>{t('order.memory.files')}</span>
         <textarea required maxLength={6200} className={field + ' font-mono-code'} value={value.paths} disabled={saving} rows={2}
           data-testid="memory-paths" onChange={e => setValue({ ...value, paths: e.target.value })} />
       </label>
-      <label className="block space-y-1.5">
+      <label className="flex flex-col gap-1.5">
         <span>{t('order.memory.when')}</span>
         <textarea required maxLength={400} className={field} value={value.revisitWhen} disabled={saving} rows={2}
           data-testid="memory-when" onChange={e => setValue({ ...value, revisitWhen: e.target.value })} />

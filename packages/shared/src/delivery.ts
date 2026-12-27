@@ -44,6 +44,8 @@ export interface DeliveryOverview {
   workspaceId: string;
   observedAt: string;
   sinceHours: 24 | 168;
+  /** Repository prefix for exact file matches returned relative to the workspace. */
+  repositoryPrefix?: string;
   orders: DeliveryItem[];
   ordersTruncated: boolean;
   plans: DeliveryPlan[];

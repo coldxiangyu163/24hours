@@ -71,3 +71,71 @@ describe('delivery workspace entry', () => {
     expect(key).not.toBe(deliveryStartKey({ ...local, activeMachineId: 'remote' }, 'alpha'));
   });
 });
+
+it('preserves a manual order draft across remounts, only authorizes explicit file paths and rechecks missing members', async () => {
+  const initial = useAppStore.getState();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const member = (id: string, role: 'dev' | 'review', order: number) => ({
+    id, role, name: 'Same', order, adapterId: 'pi', workspaceId: 'studio', autoRestart: false, persistent: false,
+    permissionScope: 'workspace-write' as const, env: { PRIVATE: 'must-not-persist' }, command: 'private-command',
+  });
+  const dev = member('dev', 'dev', 0), other = member('other', 'dev', 1), review = member('rev', 'review', 2);
+  const workspace: WorkspaceConfig = {
+    id: 'studio', name: 'Studio', repoPath: '/repo', defaultBranch: 'main', worktreeEnabled: true, autoStartPanes: false,
+    maxReviewRounds: 2, draftWaitMs: 1000, stallTimeoutMs: 60000, panes: [dev, other, review], patrols: [],
+    verifyCommands: [{ id: 'check', name: 'Required', command: 'test' }, { id: 'extra', name: 'Optional', command: 'maybe', optional: true }],
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  };
+  const root = createRoot(document.createElement('div'));
+  const input = (testId: string) => document.querySelector<HTMLInputElement>('[data-testid="' + testId + '"]')!;
+  const fill = (id: string, value: string) => act(() => {
+    const node = input('compose-' + id);
+    Reflect.set(Object.getPrototypeOf(node), 'value', value, node);
+    node.dispatchEvent(new Event(node.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+  });
+  const render = (ws: WorkspaceConfig) => act(async () => {
+    useAppStore.setState({ activeWorkspace: ws, activeWorkspaceId: ws.id, locale: 'en' });
+    root.render(createElement(IntakeDialog, {
+      initialMode: 'form', workspace: ws, headSha: '1'.repeat(40), onTask: vi.fn(), onClose: vi.fn(), refresh: vi.fn(),
+    }));
+  });
+  const preview = vi.spyOn(apiClient, 'reviewIntake').mockImplementation(async (workspaceId, document) => ({
+    workspaceId, document, stage: 'preview', stamp: 'preview', waiting: false, targetBranch: 'main',
+    participants: [dev, other, review], checks: [{ id: 'check', name: 'Required', optional: false }],
+  }));
+  try {
+    await render(workspace);
+    expect(input('compose-developer').value).toBe('');
+    expect(input('compose-check').textContent).not.toContain('Optional');
+    await fill('goal', 'Normalize lists');
+    await fill('files', '../invalid');
+    await fill('standard', 'All titles match');
+    await fill('developer', other.id);
+    await act(async () => input('intake-submit').click());
+    expect(preview).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input('compose-files'));
+    await fill('files', 'src/title.ts\nnew.test.ts');
+    const businessId = input('compose-external-id').value;
+    await act(async () => root.render(null));
+    expect(JSON.stringify(sessionStorage)).not.toMatch(/must-not-persist|private-command/);
+    await render({ ...workspace, panes: [dev, review] });
+    expect(input('compose-goal').value).toBe('Normalize lists');
+    expect(input('compose-external-id').value).toBe(businessId);
+    expect(input('compose-developer').value).toBe('');
+    await act(async () => input('intake-submit').click());
+    expect(preview).not.toHaveBeenCalled();
+    await fill('developer', dev.id);
+    await act(async () => input('intake-submit').click());
+    expect(preview).toHaveBeenCalledExactlyOnceWith('studio', expect.objectContaining({
+      externalId: businessId, developerPaneId: dev.id, reviewerPaneIds: ['rev'], allowedPaths: ['new.test.ts', 'src/title.ts'],
+      acceptance: [{ id: 'result', description: 'All titles match', checkId: 'check' }],
+    }), undefined);
+    expect(document.activeElement?.getAttribute('role')).toBe('region');
+  } finally {
+    await act(async () => root.unmount());
+    sessionStorage.clear();
+    useAppStore.setState(initial, true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});

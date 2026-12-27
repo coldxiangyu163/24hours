@@ -22,6 +22,7 @@ function conflict(code: string, message: string): never { throw new DaemonHttpEr
 
 function member(ws: WorkspaceConfig, id: string, role: 'dev' | 'review' | 'advisor'): OrderMember {
   const pane = ws.panes.find(p => p.id === id && p.role === role && canReceiveTaskPrompt(p));
+  if (pane && role === 'dev' && pane.permissionScope === 'read-only') return invalid('The developer needs a writable agent pane.');
   if (!pane) return invalid('The selected ' + role + ' must be an agent pane in this workspace.');
   return { paneId: pane.id, adapterId: pane.adapterId, name: pane.name };
 }

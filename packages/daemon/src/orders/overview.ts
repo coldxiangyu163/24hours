@@ -40,7 +40,9 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
       taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,
     };
   });
-  const memory = await projectMemory(ctx, ws);
+  const [memory, repositoryPrefix] = await Promise.all([
+    projectMemory(ctx, ws), ctx.gitManager.repositoryPrefix(ws.repoPath).catch(() => undefined),
+  ]);
   const recentFailures = ctx.store.recentOrders(ws.id, 50).flatMap(order =>
     [...order.history].reverse().filter(item => item.headSha &&
       ['ORDER_CHECK_FAILED', 'ORDER_SCOPE', 'ORDER_METRIC_FAILED', 'ORDER_CHANGES_REQUESTED'].includes(item.outcome))
@@ -52,7 +54,7 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
   if (!digest) throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
   const { mergedTasks, mergedCount, externalMergedCount, patrols, reviews } = digest;
   return {
-    patrolSignals: patrolSignals(ctx.store, ws),
+    repositoryPrefix, patrolSignals: patrolSignals(ctx.store, ws),
     workspaceId: ws.id, observedAt: digest.generatedAt, sinceHours, memory, recentFailures, resources: resourceReport(ctx, ws),
     orders: open.filter(o => o.status !== 'merged' && o.status !== 'retired'), ordersTruncated: ids.length > 40,
     plans: summaries, plansTruncated: recentPlans.length > 8,

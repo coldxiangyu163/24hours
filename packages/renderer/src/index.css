@@ -1269,6 +1269,22 @@ body,
   }
 }
 
+/* Keep the file list and confirmation controls usable with enlarged text in landscape. */
+@media (max-height: 440px) {
+  .delivery-intake {
+    max-height: calc(100dvh - 2.5rem);
+  }
+
+  .delivery-intake > header,
+  .delivery-intake > footer {
+    padding-block: 0.375rem;
+  }
+
+  .delivery-intake > .delivery-intake-body {
+    padding-block: 0.625rem;
+  }
+}
+
 /* A compact composer should always have a scroll path from the text field
    to the submit action, even with large text or a software keyboard. */
 .task-composer-form {

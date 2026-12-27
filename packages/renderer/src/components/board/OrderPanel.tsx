@@ -75,7 +75,7 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
     ? { reason, attemptId, head, id: selected?.id ?? owner.paneId, adapterId: selected?.adapterId ?? owner.adapterId } : null,
   [form, reason, attemptId, head, owner, selected, receipt.merged]);
   const draft = useWindowDraft(key, snapshot);
-  const devs = panes.filter(p => p.role === 'dev' && canReceiveTaskPrompt(p));
+  const devs = panes.filter(p => p.role === 'dev' && p.permissionScope !== 'read-only' && canReceiveTaskPrompt(p));
   const current = devs.find(p => p.id === (selected?.id ?? owner.paneId) && p.adapterId === (selected?.adapterId ?? owner.adapterId));
   const missing = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).filter(v => v.canRedeliver && v.delivery.id);
   const disabled = state.loading || state.saving || changed;
