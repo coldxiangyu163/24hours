@@ -9,6 +9,7 @@ import {
   type PatrolConfig,
   type PatrolDryRunResult,
   type PatrolRun,
+  type PatrolSignal,
   type Task,
   type WorkspaceConfig,
 } from '@24hours/shared';
@@ -30,6 +31,7 @@ export interface PatrolEngineCallbacks {
   onPatrolRun?: (workspaceId: string, run: PatrolRun) => void;
   onBoardUpdated?: (workspaceId: string, reason: 'task_created', task: Task) => void;
   onAlertCreated?: (workspaceId: string, alert: Alert) => void;
+  onAlertUpdated?: (workspaceId: string, alert: Alert) => void;
 }
 
 interface PatrolProbeResult {
@@ -45,7 +47,7 @@ interface PatrolProbeResult {
   hasNonEmptyOutput?: boolean;
 }
 
-type PatrolSuppressionReason = 'unchanged_output' | 'dedup_window';
+type PatrolSuppressionReason = 'unchanged_output' | 'dedup_window' | 'open_finding' | 'failure_streak';
 
 type PatrolProbeDecision =
   | {
@@ -145,6 +147,29 @@ function patrolSourceId(patrol: PatrolConfig): string {
 
 function patrolErrorFingerprint(patrolId: string, outputHash: string): string {
   return `patrol-err:${patrolId}:${outputHash.slice(0, 16)}`;
+}
+
+function evidenceKey(patrol: PatrolConfig, outputHash: string) {
+  return 'patrol:' + patrolSourceId(patrol) + ':' + outputHash.slice(0, 16);
+}
+
+/** Only successful, current evidence can suggest a finding. A failing probe is a separate problem. */
+export function patrolSignals(store: DaemonStore, workspace: WorkspaceConfig): PatrolSignal[] {
+  const signals: PatrolSignal[] = [];
+  for (const patrol of workspace.patrols) {
+    const [run] = store.patrolObservations(patrol.id, 1);
+    if (!run) continue;
+    const base = { patrolId: patrol.id, name: patrol.name, runId: run.id, observedAt: run.finishedAt };
+    if (run.outcome === 'error') {
+      signals.push({ ...base, kind: run.heldReason === 'failure_streak' ? 'isolated' : 'error' });
+    } else if (run.outputHash && patrol.createTaskOnTrigger) {
+      const task = store.findTaskByFingerprint(workspace.id, evidenceKey(patrol, run.outputHash));
+      if (task?.source === 'patrol' && task.sourceRef === patrol.id) {
+        signals.push({ ...base, kind: 'finding', evidenceHash: run.outputHash, taskId: task.id, title: task.title });
+      }
+    }
+  }
+  return signals.sort((a, b) => Number(b.kind === 'isolated') - Number(a.kind === 'isolated') || b.observedAt.localeCompare(a.observedAt));
 }
 
 function summarizeNewLines(lines: readonly string[], outputLength: number, limit: number): string {
@@ -697,6 +722,20 @@ export class PatrolEngine {
       if (recentSame) quietReason = 'dedup_window';
     }
 
+    // Skip probes from other source revisions and overlapping ticks. Leave the existing
+    // schedule alone so the first successful observation can clear the hold.
+    if (error !== undefined && (patrol.wakePaneOnTrigger || patrol.createTaskOnTrigger)) {
+      const previous = this.store.patrolObservations(patrol.id, 2);
+      const consecutiveChanges = previous.length === 2 && previous.every(run => run.outcome === 'error' && run.outputHash) &&
+        new Set([outputHash, ...previous.map(run => run.outputHash)]).size === 3;
+      // Repeated copies of one error must not suppress the next, genuinely new incident.
+      if (previous[0]?.heldReason === 'failure_streak' || consecutiveChanges) quietReason = 'failure_streak';
+    }
+    if (!quietReason && patrol.createTaskOnTrigger) {
+      const key = error ? patrolErrorFingerprint(patrolSourceId(patrol), outputHash) : evidenceKey(patrol, outputHash);
+      const open = this.store.findTaskByFingerprint(patrol.workspaceId, key);
+      if (open?.source === 'patrol' && open.sourceRef === patrol.id) quietReason = 'open_finding';
+    }
     if (error !== undefined) {
       return {
         outcome: 'error',
@@ -918,10 +957,23 @@ export class PatrolEngine {
           }
         }
 
+        const heldReason = decision.reason === 'open_finding' || decision.reason === 'failure_streak' ? decision.reason : undefined;
+        if (heldReason === 'failure_streak' && this.store.patrolObservations(patrolId, 1)[0]?.heldReason !== heldReason) {
+          const fingerprint = 'patrol-hold:' + patrolSourceId(patrol);
+          if (!this.store.findUnacknowledgedAlertByFingerprint(workspaceId, fingerprint)) {
+            const alert = this.store.createAlert({
+              workspaceId, patrolId, fingerprint, kind: 'patrol_triggered', severity: 'warning',
+              title: 'Patrol actions paused: ' + patrol.name,
+              message: 'Three consecutive checks returned different errors. New tasks and agent wake-ups are held until a successful check.',
+            });
+            this.callbacks.onAlertCreated?.(workspaceId, alert);
+          }
+        }
         const run = this.store.addPatrolRun({
           patrolId,
           workspaceId,
           outcome: 'error',
+          ...(heldReason ? { heldReason } : {}),
           outputHash: errorHash,
           outputSnippet: outputSnippet || undefined,
           exitCode: probe.exitCode,
@@ -945,6 +997,11 @@ export class PatrolEngine {
       }
 
       this.remoteFailureStreaks.delete(patrolId);
+      const hold = this.store.findUnacknowledgedAlertByFingerprint(workspaceId, 'patrol-hold:' + patrolSourceId(patrol));
+      if (hold) {
+        const resolved = this.store.acknowledgeAlert(workspaceId, hold.id);
+        if (resolved) this.callbacks.onAlertUpdated?.(workspaceId, resolved);
+      }
 
       if (patrol.kind === 'issue_poll' || patrol.kind === 'command') {
         const list = openPrListRepository(patrol.command?.trim() ?? '');
@@ -958,6 +1015,7 @@ export class PatrolEngine {
           patrolId,
           workspaceId,
           outcome: 'quiet',
+          ...(decision.reason === 'open_finding' ? { heldReason: 'open_finding' as const } : {}),
           ...(decision.reason === 'empty_output'
             ? {}
             : { outputHash: decision.outputHash, outputSnippet: decision.outputSnippet }),
@@ -981,7 +1039,7 @@ export class PatrolEngine {
       let triggeredHandoffId: string | undefined;
 
       if (patrol.createTaskOnTrigger) {
-        const fingerprint = `patrol:${patrolSourceId(patrol)}:${outputHash.slice(0, 16)}`;
+        const fingerprint = evidenceKey(patrol, outputHash);
         const existingTask = this.store.findTaskByFingerprint(workspaceId, fingerprint);
         if (existingTask) {
           triggeredTaskId = existingTask.id;
@@ -1041,7 +1099,7 @@ export class PatrolEngine {
         message: decision.alertSnippet ?? outputSnippet.slice(0, ALERT_SNIPPET_LENGTH),
         patrolId: patrol.id,
         taskId: triggeredTaskId,
-        fingerprint: `patrol:${patrolSourceId(patrol)}:${outputHash.slice(0, 16)}`,
+        fingerprint: evidenceKey(patrol, outputHash),
       });
       this.callbacks.onAlertCreated?.(workspaceId, alert);
 

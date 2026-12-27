@@ -440,6 +440,7 @@ export async function startDaemonServer(
     schedulerEnabled: options.enablePatrolScheduler ?? true,
     callbacks: {
       onPatrolRun: (workspaceId, run) => wsHub.broadcastPatrolRun(workspaceId, run),
+      onAlertUpdated: wsHub.broadcastAlertUpdated,
       onBoardUpdated: (workspaceId, reason, task) =>
         wsHub.broadcastBoardUpdated(workspaceId, reason, task),
       onAlertCreated: (workspaceId, alert) => wsHub.broadcastAlert(workspaceId, alert),

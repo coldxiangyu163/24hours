@@ -110,8 +110,24 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
     !attention.some(i => 'taskId' in i && i.taskId === task.id));
   const showOrder = (order: DeliveryItem) => <OrderRow key={order.taskId} order={order} open={() => void openTask(order.taskId)} />;
   const revisit = data?.memory?.notes.filter(note => note.state !== 'current').length ?? 0;
+  const signals = data?.patrolSignals ?? [];
   const decisions = [
     ...issues.map(showOrder),
+    ...signals.filter(signal => signal.kind === 'isolated' || signal.taskId &&
+        tasks.some(task => task.id === signal.taskId && task.status === 'inbox') &&
+        !attention.some(item => 'taskId' in item && item.taskId === signal.taskId))
+      .map(signal => <button type="button" className={row} key={signal.patrolId} data-testid={'delivery-signal-' + signal.patrolId}
+        onClick={() => signal.taskId ? void openTask(signal.taskId) : setView('patrols')}>
+        <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+        <span className="min-w-0 flex-1 space-y-1">
+          <span className="block text-[0.8125rem] font-medium">{signal.title ?? signal.name}</span>
+          <span className={small + ' block'}>{t(`patrols.signal.${signal.kind}`)} · {formatRelativeTime(signal.observedAt, locale)}
+            {signal.evidenceHash && <code className="ml-2" title={signal.evidenceHash}>{signal.evidenceHash.slice(0, 8)}</code>}
+          </span>
+          {signal.kind === 'isolated' && <span className="block text-xs text-[var(--text-secondary)]">{t('patrols.preview.held')}</span>}
+        </span>
+        <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+      </button>),
     ...(revisit ? [<button type="button" key="review-memory" className={row} data-testid="delivery-revisit" onClick={() => {
       const section = document.getElementById('delivery-memory');
       section?.focus({ preventScroll: true }); section?.scrollIntoView({ block: 'start' });
@@ -262,6 +278,10 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
               <TeamPanel report={data.resources} refresh={refresh} />
               <section className={panel}>
                 <h3 className={heading}>{t('order.home.patrols')}</h3>
+                {signals.filter(s => s.kind === 'error').map(s => <button type="button" className={row} key={s.patrolId} onClick={() => setView('patrols')}>
+                  <span className={'min-w-0 flex-1 text-xs ' + amber}>{s.name} · {t('patrols.signal.error')}</span>
+                  <ArrowUpRight aria-hidden className="size-3.5 shrink-0" />
+                </button>)}
                 <button type="button" className={row} onClick={() => setView('patrols')}>
                   <span className={'min-w-0 flex-1 text-xs text-[var(--text-secondary)]'}>
                     {t('order.home.quiet', { n: data.digest.patrols.quietRuns })} · {t('order.home.wakes', { n: data.digest.patrols.wakeCount })}

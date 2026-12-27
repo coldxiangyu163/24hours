@@ -118,6 +118,7 @@ export interface OrderReceipt {
   baseSha: string;
   targetBranch: string;
   candidateSha?: string;
+  repeatedCandidate?: { headSha: string; previousAttemptId: string; detectedAt: string };
   currentHeadSha?: string;
   allowedPaths: string[];
   delivery: OrderTransport;
@@ -140,7 +141,7 @@ export interface OrderReceipt {
   mergeReceipt?: LocalMergeReceipt;
   history: {
     attemptId: string; attempt: number; owner: string; headSha?: string; reason: string;
-    outcome: string; verification?: OrderVerification; reviewers: OrderVote[]; measurements?: OrderMeasurement[];
+    outcome: string; treeSha?: string; verification?: OrderVerification; reviewers: OrderVote[]; measurements?: OrderMeasurement[];
     appliedRules?: AppliedRule[]; completedAt?: string; summary?: string; risks?: string[];
   }[];
 }

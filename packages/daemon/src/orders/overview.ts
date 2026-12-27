@@ -1,4 +1,5 @@
 import type { DeliveryItem, DeliveryOverview, DeliveryPlan, WorkspaceConfig } from '@24hours/shared';
+import { patrolSignals } from '../patrolEngine.js';
 import { buildWorkspaceDigest } from '../digest.js';
 import { DaemonHttpError } from '../errors.js';
 import { projectMemory } from './memory.js';
@@ -51,6 +52,7 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
   if (!digest) throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
   const { mergedTasks, mergedCount, externalMergedCount, patrols, reviews } = digest;
   return {
+    patrolSignals: patrolSignals(ctx.store, ws),
     workspaceId: ws.id, observedAt: digest.generatedAt, sinceHours, memory, recentFailures, resources: resourceReport(ctx, ws),
     orders: open.filter(o => o.status !== 'merged' && o.status !== 'retired'), ordersTruncated: ids.length > 40,
     plans: summaries, plansTruncated: recentPlans.length > 8,

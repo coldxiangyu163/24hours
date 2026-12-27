@@ -56,6 +56,8 @@ const PREVIEW_REASONS: Record<PatrolDryRunReason, TranslationKey> = {
   empty_output: 'patrols.preview.emptyOutput',
   unchanged_output: 'patrols.preview.unchangedOutput',
   dedup_window: 'patrols.preview.recentRepeat',
+  open_finding: 'patrols.preview.openFinding',
+  failure_streak: 'patrols.preview.held',
   changed_output: 'patrols.preview.changedOutput',
   probe_error: 'patrols.preview.checkFailed',
   already_running: 'patrols.preview.checkBusy',
@@ -1176,6 +1178,9 @@ function WorkspacePatrols({
                                   )}
                                 </div>
                               )}
+                              {run.heldReason && <p className="whitespace-normal text-[0.6875rem] text-[var(--text-secondary)]">
+                                {t(PREVIEW_REASONS[run.heldReason])}
+                              </p>}
                               {hasOutput ? (
                                 <div className="space-y-0.5">
                                   {run.error && (
@@ -1583,6 +1588,9 @@ function WorkspacePatrols({
                     </div>
 
                     <div className="max-h-[55vh] overflow-auto">
+                      {selectedRun.heldReason && <p role="status" className="px-3.5 py-2 text-xs text-[var(--text-secondary)]">
+                        {t(PREVIEW_REASONS[selectedRun.heldReason])}
+                      </p>}
                       {selectedRun.error && (
                         <div className={`px-3.5 py-2.5 ${skipped ? 'text-[var(--text-secondary)]' : 'bg-rose-500/8 text-rose-700 dark:text-rose-300'}`}>
                           <div className="text-[0.625rem] font-semibold uppercase tracking-wider">

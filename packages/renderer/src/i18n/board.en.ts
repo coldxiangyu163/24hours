@@ -274,6 +274,8 @@ export const BOARD_EN = {
   'order.memory.discard': 'Discard note',
   'order.memory.discardConfirm': 'Discard the unsaved note?',
 
+  'order.blocker.ORDER_NO_PROGRESS': 'This submission has the same files as a previous attempt. Make a substantive change before resubmitting in this attempt.',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

@@ -132,6 +132,16 @@ describe('bounded external work orders', () => {
     expect(await f.receive(next)).toBe(checkout);
     const attemptId = next.attemptId;
     expect((await f.action('submit', { ...bad, attemptId }, f.second)).status).toBe(409);
+    git(checkout, 'commit', '--allow-empty', '-m', 'Same content again');
+    const duplicate = { ...bad, attemptId, headSha: git(checkout, 'rev-parse', 'HEAD') };
+    expect((await f.action('submit', duplicate, f.second)).data.error?.code).toBe('ORDER_REPEATED_CANDIDATE');
+    const held = await f.show();
+    expect(held).toMatchObject({ status: 'blocked', actions: [], blockers: expect.arrayContaining(['ORDER_NO_PROGRESS']),
+      repeatedCandidate: { previousAttemptId: original.attemptId, headSha: duplicate.headSha } });
+    expect(held.verification).toBeUndefined();
+    await f.action('submit', duplicate, f.second);
+    expect((await f.show()).revision).toBe(held.revision);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: original.taskId })).toBe(2);
     const headSha = commit(checkout, 'fixed');
     const submit = { attemptId, headSha, summary: 'Repaired', risks: ['Windows not exercised'] };
     const submitted = (await f.action('submit', submit, f.second)).data;

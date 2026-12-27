@@ -455,6 +455,7 @@ export function mapPatrolRun(row: Row): PatrolRun {
     durationMs: Number(row.duration_ms ?? 0),
     triggeredTaskId: asOptionalString(row.triggered_task_id),
     triggeredHandoffId: asOptionalString(row.triggered_handoff_id),
+    ...(row.held_reason === 'open_finding' || row.held_reason === 'failure_streak' ? { heldReason: row.held_reason } : {}),
     error: asOptionalString(row.error) ?? null,
     startedAt: String(row.started_at),
     finishedAt: String(row.finished_at),

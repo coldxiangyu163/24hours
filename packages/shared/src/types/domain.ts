@@ -496,6 +496,8 @@ export interface PatrolRun {
   durationMs: number;
   triggeredTaskId?: string;
   triggeredHandoffId?: string;
+  /** The observation was recorded, but no new task or wake was authorized. */
+  heldReason?: 'open_finding' | 'failure_streak';
   error?: string | null;
   startedAt: string;
   finishedAt: string;

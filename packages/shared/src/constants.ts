@@ -188,6 +188,8 @@ export const PATROL_DRY_RUN_REASONS = [
   'empty_output',
   'unchanged_output',
   'dedup_window',
+  'open_finding',
+  'failure_streak',
   'changed_output',
   'probe_error',
   'already_running',

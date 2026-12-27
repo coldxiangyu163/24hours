@@ -164,7 +164,7 @@ export async function readOrderReceipt(
         ? 'unknown' : check.passed && (!item.metric || measurement?.outcome === 'passed') ? 'passed' : 'failed';
       return { ...item, outcome };
     }),
-    appliedRules: current.appliedRules, history: record.history, scopeViolations: current.scopeViolations, artifacts: current.files ?? [], risks: current.submission?.risks ?? [],
+    repeatedCandidate: current.repeatedCandidate, appliedRules: current.appliedRules, history: record.history, scopeViolations: current.scopeViolations, artifacts: current.files ?? [], risks: current.submission?.risks ?? [],
     ...(merged ? { mergeReceipt: merge } : {}),
   };
 }

@@ -1,3 +1,4 @@
+import { patrolAlertText } from '../../utils/patrolAlerts';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { Bell, Check, CheckCheck, ExternalLink, Radar, X } from 'lucide-react';
 import type { Alert, AlertSeverity, Task } from '@24hours/shared';
@@ -362,7 +363,7 @@ function AlertsPopoverContent({
                         </span>
                       )}
                       <span className="min-w-0 wrap-anywhere text-xs font-medium leading-snug text-[var(--text-primary)]">
-                        {alert.title}
+                        {patrolAlertText(alert, t).title}
                       </span>
                     </div>
                   </div>
@@ -371,7 +372,7 @@ function AlertsPopoverContent({
                   </span>
                 </div>
                 <p className="pl-3.5 text-xs leading-relaxed wrap-anywhere text-[var(--text-secondary)]">
-                  {alert.message}
+                  {patrolAlertText(alert, t).message}
                 </p>
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pl-3.5 pt-0.5">
                   {prEntries.length > 0 && (

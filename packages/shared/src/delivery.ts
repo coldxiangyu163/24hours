@@ -29,6 +29,17 @@ export interface DeliveryFailure {
   files: string[];
 }
 
+export interface PatrolSignal {
+  patrolId: string;
+  name: string;
+  runId: string;
+  observedAt: string;
+  kind: 'finding' | 'error' | 'isolated';
+  evidenceHash?: string;
+  taskId?: string;
+  title?: string;
+}
+
 export interface DeliveryOverview {
   workspaceId: string;
   observedAt: string;
@@ -40,5 +51,6 @@ export interface DeliveryOverview {
   resources: ResourceReport;
   memory: ProjectMemory;
   recentFailures: DeliveryFailure[];
+  patrolSignals: PatrolSignal[];
   digest: Pick<WorkspaceDigest, 'mergedTasks' | 'mergedCount' | 'externalMergedCount' | 'patrols' | 'reviews'>;
 }

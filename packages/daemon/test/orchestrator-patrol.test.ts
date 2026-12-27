@@ -1107,3 +1107,80 @@ describe('Quiet-by-default PatrolEngine with SHA-256 output-hash dedup', () => {
     expect(customMsg).toBe('Custom [Custom Template Patrol]: custom raw payload');
   });
 });
+
+describe('patrol evidence and automatic recovery', () => {
+  async function createCheck() {
+    const root = makeTempDir('24h-guarded-patrol-');
+    const daemon = await startDaemonServer({
+      host: '127.0.0.1', port: 0, dbPath: ':memory:', dataDir: makeTempDir('24h-guarded-data-'),
+      enablePatrolScheduler: false, enableAdvisorWatchdog: false, enableAutoStartPanes: false, authToken: '',
+    });
+    handles.push(daemon);
+    const { store, patrolEngine } = daemon;
+    const ws = store.createWorkspace({ name: 'Evidence', repoPath: root, worktreeEnabled: false });
+    const patrol = store.createPatrol(ws.id, { name: 'Regression', kind: 'command', intervalSeconds: 300, enabled: false,
+      dedupWindowSeconds: 0, command: 'node probe.cjs', createTaskOnTrigger: true, wakePaneOnTrigger: true })!;
+    const output = (text: string, exit = 0) => writeFileSync(join(root, 'probe.cjs'),
+      'console.log(' + JSON.stringify(text) + ');process.exitCode=' + exit);
+    const preview = () => patrolEngine.previewPatrolRun(ws.id, patrol.id);
+    const run = () => patrolEngine.runPatrol(ws.id, patrol.id);
+    const signals = async () => {
+      const res = await fetch(daemon.url + API_ROUTES.delivery(ws.id));
+      return (await res.json() as { patrolSignals: unknown[] }).patrolSignals;
+    };
+    return { store, ws, patrol, output, run, preview, signals };
+  }
+
+  it('does not wake twice for the same open finding across A → B → A, even without a time window', async () => {
+    const f = await createCheck();
+    f.output('A');
+    const first = await f.run();
+    f.output('B');
+    await f.run();
+    f.output('A');
+    expect(await f.preview()).toMatchObject({ outcome: 'quiet', reason: 'open_finding', wouldTrigger: false });
+    expect(await f.run()).toMatchObject({ outcome: 'quiet', heldReason: 'open_finding' });
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
+    expect(f.store.countHandoffs(f.ws.id, {})).toBe(2);
+    expect(await f.signals()).toMatchObject([{ kind: 'finding', taskId: first.triggeredTaskId, evidenceHash: first.outputHash }]);
+    f.output('');
+    expect(await f.run()).toMatchObject({ outcome: 'quiet' });
+    expect(await f.signals()).toEqual([]);
+    f.store.updateTask(f.ws.id, first.triggeredTaskId!, { status: 'done' });
+    f.output('A');
+    expect((await f.run()).triggeredTaskId).not.toBe(first.triggeredTaskId);
+  });
+
+  it('isolates consecutive local errors, ignores overlapping ticks and waits for a real successful recovery', async () => {
+    const f = await createCheck();
+    for (const msg of ['error-1', 'error-2']) {
+      f.output(msg, 1);
+      expect((await f.run()).triggeredTaskId).toBeTruthy();
+    }
+    const now = new Date().toISOString();
+    f.store.addPatrolRun({ workspaceId: f.ws.id, patrolId: f.patrol.id, outcome: 'skipped',
+      durationMs: 0, startedAt: now, finishedAt: now });
+    f.output('error-3', 1);
+    expect(await f.preview()).toMatchObject({ wouldTrigger: false, reason: 'failure_streak', outcome: 'error' });
+    expect(await f.run()).toMatchObject({ outcome: 'error', heldReason: 'failure_streak' });
+    f.output('error-4', 1);
+    expect((await f.run()).heldReason).toBe('failure_streak');
+    expect((await f.run()).heldReason).toBe('failure_streak');
+    f.output('error-5', 1);
+    expect((await f.run()).heldReason).toBe('failure_streak');
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
+    expect(f.store.countHandoffs(f.ws.id, {})).toBe(2);
+    const holds = () => f.store.listAlerts(f.ws.id, { unacknowledgedOnly: true }).filter(a => a.fingerprint?.startsWith('patrol-hold:'));
+    expect(holds()).toHaveLength(1);
+    expect(await f.signals()).toMatchObject([{ kind: 'isolated' }]);
+    f.output('New finding');
+    expect((await f.preview()).wouldTrigger).toBe(true);
+    expect(holds()).toHaveLength(1);
+    expect((await f.run()).outcome).toBe('triggered');
+    expect(holds()).toHaveLength(0);
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(3);
+    expect(f.store.countHandoffs(f.ws.id, {})).toBe(3);
+    expect(await f.signals()).toMatchObject([{ kind: 'finding', title: expect.stringContaining('New finding') }]);
+    expect(f.store.getPatrol(f.patrol.id)?.enabled).toBe(false);
+  });
+});

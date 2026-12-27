@@ -1204,6 +1204,10 @@ export class DaemonStore {
     return patrolsAlertsWebhooks.listPatrolRunsSince(this.ctx, workspaceId, sinceIso, untilIso);
   }
 
+  patrolObservations(id: string, count: number) {
+    return patrolsAlertsWebhooks.patrolObservations(this.ctx, id, count);
+  }
+
   findRecentTriggeredRunByHash(
     patrolId: string,
     outputHash: string,

@@ -721,6 +721,10 @@ export function formatPatrolRun(run: PatrolRun, patrolName?: string): string {
   if (run.exitCode !== undefined && run.exitCode !== null) {
     lines.push(`  Exit Code: ${run.exitCode}`);
   }
+  if (run.heldReason) {
+    lines.push('  Actions held: ' + (run.heldReason === 'open_finding'
+      ? 'an open task already tracks this finding' : 'three distinct consecutive probe errors, waiting for a successful check'));
+  }
   if (run.triggeredTaskId) {
     lines.push(`  Task:      ${run.triggeredTaskId}`);
   }

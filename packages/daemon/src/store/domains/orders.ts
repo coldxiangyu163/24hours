@@ -12,6 +12,8 @@ export interface OrderAttempt {
   phase: 'waiting' | 'baseline' | 'dispatching' | 'assigned' | 'checking' | 'review' | 'rework' | 'blocked';
   assignment?: string;
   receivedAt?: string;
+  treeSha?: string;
+  repeatedCandidate?: OrderReceipt['repeatedCandidate'];
   submission?: OrderCompletion & { completedAt: string };
   files?: OrderFile[];
   verification?: OrderVerification;

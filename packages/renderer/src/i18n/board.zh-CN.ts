@@ -276,6 +276,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.memory.discard': '丢弃记录',
   'order.memory.discardConfirm': '丢弃尚未保存的记录？',
 
+  'order.blocker.ORDER_NO_PROGRESS': '本轮提交与之前的文件内容相同。请在本轮完成实际修改后重新提交。',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

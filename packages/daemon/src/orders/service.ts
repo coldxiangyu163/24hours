@@ -281,11 +281,24 @@ export class WorkOrderService {
           JSON.stringify(previous.risks) === JSON.stringify(data.risks)) return;
       conflict('ORDER_ALREADY_SUBMITTED', 'This attempt has a recorded submission. Check the receipt first.');
     }
-    if (current.phase !== 'assigned') conflict('ORDER_NOT_ASSIGNED', 'No active assignment.');
-    if (order.history.some(item => item.headSha === data.headSha)) {
-      conflict('ORDER_REPEATED_CANDIDATE', 'Rework must produce a new candidate commit.');
-    }
+    if (current.phase !== 'assigned' && !current.repeatedCandidate) conflict('ORDER_NOT_ASSIGNED', 'No active assignment.');
     const files = await this.ctx.gitManager.orderFiles(ws, task, contract.baseSha, data.headSha);
+    const treeSha = await this.ctx.gitManager.getHeadSha(task.worktreePath!, data.headSha + '^{tree}');
+    if (!fullOrderSha(treeSha)) conflict('ORDER_GIT_UNKNOWN', 'Cannot resolve the candidate tree.');
+    // Removing a forbidden intermediate commit can legitimately preserve the final tree.
+    const duplicate = order.history.find(item => item.headSha === data.headSha || item.outcome !== 'ORDER_SCOPE' && item.treeSha === treeSha);
+    if (duplicate) {
+      if (current.repeatedCandidate?.headSha !== data.headSha) {
+        current.repeatedCandidate = { headSha: data.headSha, previousAttemptId: duplicate.attemptId, detectedAt: new Date().toISOString() };
+        current.phase = 'blocked';
+        current.reason = 'ORDER_NO_PROGRESS';
+        this.save(order);
+      }
+      conflict('ORDER_REPEATED_CANDIDATE', 'The same content was already submitted. Supply changed files within this attempt.');
+    }
+    delete current.repeatedCandidate;
+    delete current.reason;
+    current.treeSha = treeSha;
     current.submission = { ...data, completedAt: new Date().toISOString() };
     current.files = files;
     const violations = await this.ctx.gitManager.orderScopeViolations(task.worktreePath!, contract.baseSha, data.headSha, contract.allowedPaths);
@@ -433,7 +446,7 @@ export class WorkOrderService {
     history.push({
       attemptId: current.id, attempt: history.length + 1, owner: current.owner.paneId,
       headSha: current.submission?.headSha, reason: data.reason.trim(),
-      outcome: current.reason ?? receipt.delivery.status,
+      outcome: current.reason ?? receipt.delivery.status, treeSha: current.treeSha,
       ...(current.verification ? { verification: current.verification } : {}),
       reviewers: receipt.reviewers, measurements: current.measurements, appliedRules: current.appliedRules,
       completedAt: current.submission?.completedAt, summary: current.submission?.summary, risks: current.submission?.risks,

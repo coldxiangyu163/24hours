@@ -1158,6 +1158,11 @@ describe('24h CLI end-to-end against local mock daemon', () => {
           return;
         }
         if (isRun && method === 'POST') {
+          if ((parsedBody as { dryRun?: boolean })?.dryRun) {
+            sendJson(200, { preview: { outcome: 'quiet', wouldTrigger: false, reason: 'open_finding', exitCode: 0,
+              durationMs: 12, checkedAt: '2026-11-21T10:15:00.042Z' } });
+            return;
+          }
           const run: PatrolRun = {
             id: 'run-1',
             patrolId: patId,
@@ -3404,6 +3409,10 @@ describe('24h CLI end-to-end against local mock daemon', () => {
     expect(requests.some(r => r.pathname.endsWith('/run'))).toBe(false);
     supportsPatrolDryRun = true;
     const dry = await execCli(preview, env);
+    expect(dry.stdout).toContain('Would trigger: no');
+    expect(dry.stdout).toContain('open_finding');
+    const json = await execCli([...preview, '--json'], env);
+    expect(JSON.parse(json.stdout)).toMatchObject({ preview: { wouldTrigger: false, reason: 'open_finding' } });
     supportsPatrolDryRun = false;
     expect(dry.code).toBe(0);
     expect(dry.stderr).toContain('still executes');

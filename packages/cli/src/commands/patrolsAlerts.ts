@@ -13,6 +13,7 @@ import {
   type PatrolKind,
   type PatrolResponse,
   type PatrolRunResponse,
+  type PatrolDryRunResponse,
   type UpdatePatrolRequest,
 } from '@24hours/shared';
 import {
@@ -160,11 +161,23 @@ export async function handlePatrolsCommand(ctx: CliCommandContext): Promise<numb
           throw new CliUsageError('This daemon does not support patrol dry runs.');
         }
         ctx.writeErr('Dry run still executes the probe, including any command side effects.');
+        const data = await client.request<PatrolDryRunResponse>('POST', API_ROUTES.patrolRun(workspaceId, patrol.id), { dryRun: true });
+        const preview = data.preview;
+        if (!preview || typeof preview.wouldTrigger !== 'boolean') {
+          throw new Error('Missing patrol preview. Check the patrol history before trying again.');
+        }
+        printOutput(globals.json, data, [
+          'Preview: ' + patrol.name + ' · ' + preview.outcome.toUpperCase() + ' · ' + preview.reason,
+          'Would trigger: ' + (preview.wouldTrigger ? 'yes' : 'no'),
+          ...(preview.error ? ['Error: ' + preview.error] : []),
+          ...(preview.outputSnippet ? ['Output: ' + preview.outputSnippet] : []),
+        ].join('\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' '));
+        return preview.outcome === 'error' ? 1 : 0;
       }
       const data = await client.request<PatrolRunResponse>(
         'POST',
         API_ROUTES.patrolRun(workspaceId, patrol.id),
-        dryRun ? { dryRun } : {},
+        {},
       );
       printOutput(globals.json, data, formatPatrolRun(data.run, patrol.name));
       return data.run.outcome === 'error' ? 1 : 0;

@@ -14,7 +14,7 @@ import {
   formatCollectedReviewsCandidates,
 } from './handoffMessage.js';
 
-export const LATEST_SCHEMA_VERSION = 32 as const;
+export const LATEST_SCHEMA_VERSION = 33 as const;
 
 export interface SchemaMigrationRecord {
   version: number;
@@ -807,6 +807,16 @@ const MIGRATIONS: readonly SchemaMigration[] = [
       PRIMARY KEY (workspace_id, note_id)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_project_notes ON project_notes(workspace_id, archived, updated_at DESC);`),
+  },
+  {
+    version: 33,
+    name: 'patrol_holds',
+    up: db => {
+      if (!hasTable(db, 'patrol_runs')) return;
+      addColumnIfMissing(db, 'patrol_runs', 'held_reason', 'TEXT');
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_patrol_version_finished
+        ON patrol_runs(patrol_id, probe_version, finished_at DESC) WHERE outcome <> 'skipped'`);
+    },
   },
 ];
 

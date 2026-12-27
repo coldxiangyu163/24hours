@@ -352,8 +352,8 @@ export function addPatrolRun(
       `INSERT INTO patrol_runs (
         id, patrol_id, workspace_id, outcome, output_hash, output_snippet,
         exit_code, duration_ms, triggered_task_id, triggered_handoff_id,
-        error, started_at, finished_at, probe_version
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT probe_version FROM patrols WHERE id = ?))`,
+        error, started_at, finished_at, held_reason, probe_version
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT probe_version FROM patrols WHERE id = ?))`,
     ).run(
       id,
       run.patrolId,
@@ -368,7 +368,8 @@ export function addPatrolRun(
       run.error ?? null,
       run.startedAt,
       run.finishedAt,
-        run.patrolId,
+      run.heldReason ?? null,
+      run.patrolId,
     );
 
     if (run.outcome === 'triggered') {
@@ -487,6 +488,12 @@ export function findRecentTriggeredRunByHash(
     )
     .get(patrolId, outputHash, sinceIso) as Row | undefined;
   return row ? mapPatrolRun(row) : undefined;
+}
+
+export function patrolObservations(ctx: StoreContext, patrolId: string, count: number): PatrolRun[] {
+  return ctx.stmt(`SELECT * FROM patrol_runs WHERE patrol_id = ? AND outcome <> 'skipped'
+    AND probe_version = (SELECT probe_version FROM patrols WHERE id = patrol_runs.patrol_id)
+    ORDER BY finished_at DESC, rowid DESC LIMIT ?`).all(patrolId, count).map(row => mapPatrolRun(row));
 }
 
 export function findRecentRunByHash(
