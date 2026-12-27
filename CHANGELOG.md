@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Reserve a plan and create its first task atomically. Concurrent imports and confirmations resolve to the same task even when the first request changes queue availability.
 - Reject a temporary merge index changed during checkout and require integrated work order files to match the reviewed tree. The studio checkers accept `--repo` for independent checks against local Git objects, including candidate scope, test files, merge parents and current checkout state.
 - Pause a plan while a new step is preparing its checkout or baseline. Resume without replaying a previous start. Clients can bind pause, resume and advancement to the observed `controlVersion` with `--plan-version`.
 - Hold new tasks and wake-ups after three different consecutive local probe errors. Keep each observation and release the hold on a successful check. An identical open finding does not wake a pane again when the deduplication window expires.

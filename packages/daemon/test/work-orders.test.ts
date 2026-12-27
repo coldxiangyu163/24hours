@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, summarizePlanEvidence, type PlanEvidence, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, summarizePlanEvidence, type PlanEvidence, type PlanReceipt, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder, type PlanStepPreview, type WorkspacesAttentionResponse } from '@24hours/shared';
+import { DaemonHttpError } from '../src/errors.js';
 import { execFileCapture } from '../src/execUtil.js';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
@@ -621,6 +622,24 @@ describe('reconfirming an untouched order after the target advances', () => {
   });
 });
 
+async function finishSecondRequestFirst<T>(daemon: Awaited<ReturnType<typeof setup>>['daemon'], request: () => Promise<T>) {
+  const read = daemon.gitManager.getHeadSha.bind(daemon.gitManager);
+  let signal!: () => void;
+  let release!: () => void;
+  const reached = new Promise<void>(resolve => { signal = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(daemon.gitManager, 'getHeadSha').mockImplementationOnce(async (...args) => {
+    const result = await read(...args);
+    signal();
+    await hold;
+    return result;
+  });
+  const slow = request();
+  await reached;
+  const fast = await request().finally(release);
+  return [fast, await slow] as const;
+}
+
 async function setupPlan(autoAdvanceOnMerge = false) {
   const f = await setup();
   const { schema: _, executor, baseSha, ...item } = f.order;
@@ -650,6 +669,33 @@ async function setupPlan(autoAdvanceOnMerge = false) {
 }
 
 describe('work plan intake and advancement', () => {
+  it('exposes one first task to every concurrent import and rolls back a failed intake completely', async () => {
+    const f = await setupPlan();
+    const write = f.store.createOrder.bind(f.store);
+    vi.spyOn(f.store, 'createOrder').mockImplementationOnce(seed => {
+      write(seed);
+      throw new DaemonHttpError(409, 'INJECTED_FAILURE', 'Test transaction rollback.');
+    });
+    const refused = await f.call(f.collection, f.plan);
+    expect(refused.data.error?.code).toBe('INJECTED_FAILURE');
+    expect(f.store.getPlan(f.plan.externalId)).toBeUndefined();
+    for (const id of [f.plan.externalId, f.order.externalId, f.finish.externalId]) expect(f.store.planReservation(id)).toBeUndefined();
+    expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
+    expect(f.store.listOrders(f.ws.id)).toHaveLength(0);
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.intake).toBe(0);
+    const results = await Promise.all(Array.from({ length: 6 }, () => f.call<PlanReceipt>(f.collection, f.plan)));
+    expect(results.filter(r => r.status === 201)).toHaveLength(1);
+    const first = f.store.getOrder(f.order.externalId)!;
+    expect(first.taskNumber).toBe(1);
+    for (const result of results) {
+      expect(result.data.activeStepId).toBe(f.order.externalId);
+      expect(result.data.steps[0]!.taskId).toBe(first.taskId);
+      expect(result.data.nextStepId).toBeUndefined();
+    }
+    expect(f.store.deliveryAudit(f.ws.id, 24).counts.intake).toBe(1);
+    expect(f.store.countHandoffs(f.ws.id)).toBe(1);
+  });
+
   it('checks without mutations, reserves the whole graph atomically and requires a confirmed parent merge', async () => {
     const f = await setupPlan();
     const preview = await f.call(f.collection + '/check', f.plan, f.first);
@@ -834,6 +880,23 @@ describe('work plan intake and advancement', () => {
     expect(incomplete.orders).toMatchObject([{ merged: true, accepted: false, next: 'inspect_acceptance',
       blockers: ['ORDER_ACCEPTANCE_UNCONFIRMED'] }]);
     expect(summarizePlanEvidence(incomplete, f.ws.id, original.externalId)?.complete).toBe(false);
+  });
+
+  it('reconciles a late advance when the same step has already claimed the execution lane', async () => {
+    const f = await setupPlan();
+    await f.call(f.collection, f.plan);
+    const head = await f.merge(await f.approve());
+    const preview = (await f.call<PlanStepPreview>(f.path + '/next')).data;
+    const advance = () => f.call<PlanReceipt>(f.path + '/advance', {
+      stepId: f.finish.externalId, baseSha: head, expectedControlVersion: preview.controlVersion, previewStamp: preview.stamp,
+    });
+    const [earlier, later] = await finishSecondRequestFirst(f.daemon, advance);
+    expect(earlier.status).toBe(200);
+    expect(later.status).toBe(200);
+    const taskId = earlier.data.steps[1]!.taskId!;
+    expect(taskId).toBeTruthy();
+    expect(later.data.steps[1]!.taskId).toBe(taskId);
+    expect(f.store.countHandoffs(f.ws.id, { taskId })).toBe(1);
   });
 
   it('previews the actual next assignment after a squash and rejects a change in availability or approval', async () => {
@@ -1327,6 +1390,18 @@ it('previews real input blobs, refuses uncommitted controls and defers a control
   expect(f.store.listPlans(f.ws.id)).toHaveLength(0);
   expect(f.store.listTasks(f.ws.id)).toHaveLength(0);
   expect(f.store.countHandoffs(f.ws.id)).toBe(0);
+});
+
+it.each(['single', 'plan'])('returns the same %s intake when the matching operation completes during its preview', async kind => {
+  const f = await setupPlan();
+  const path = API_ROUTES.intake(f.ws.id);
+  const document = kind === 'plan' ? f.plan : f.order;
+  const preview = (await f.call<{ stamp: string }>(path, { document, stage: 'preview' })).data;
+  const confirm = () => f.call<{ taskId: string }>(path, { document, stage: 'confirm', stamp: preview.stamp });
+  const [first, second] = await finishSecondRequestFirst(f.daemon, confirm);
+  expect(first).toMatchObject({ status: 201, data: { stage: 'imported', taskId: expect.any(String) } });
+  expect(second).toMatchObject({ status: 200, data: { stage: 'existing', taskId: first.data.taskId } });
+  expect(f.store.countHandoffs(f.ws.id)).toBe(1);
 });
 
 it.each(['single', 'plan'])('does not dispatch a confirmed waiting %s when a previous task ends during creation', async kind => {

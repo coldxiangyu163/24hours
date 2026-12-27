@@ -23,26 +23,35 @@ export async function reviewIntake(ctx: Services, ws: WorkspaceConfig, input: un
   const plans = new WorkPlanService(ctx);
   const id = document.externalId;
   const base = { workspaceId: ws.id, targetBranch: ws.defaultBranch, document };
-  if (document.schema === ORDER_SCHEMA) {
-    const order = ctx.store.getOrder(id);
-    if (order) {
+  // A matching import can finish while another caller is inspecting Git
+  // objects. Reconcile by immutable contract before rejecting a stale preview.
+  const existing = async (): Promise<IntakeResult | undefined> => {
+    if (document.schema === ORDER_SCHEMA) {
+      const order = ctx.store.getOrder(id);
+      if (!order) return;
       matchOrder(order, ws.id, document);
       return { ...base, stage: 'existing', taskId: order.taskId, targetBranch: order.targetBranch, waiting: order.current.phase === 'waiting' };
     }
+    const found = ctx.store.getPlan(id);
+    if (!found) return;
+    matchPlan(found, ws.id, document);
+    const state = await plans.show(ws, id);
+    const active = state.steps.find(step => step.externalId === state.activeStepId);
+    return { ...base, stage: 'existing', targetBranch: found.targetBranch,
+      taskId: active?.taskId ?? state.steps.at(-1)?.taskId, waiting: active?.status === 'waiting' || state.status === 'ready' };
+  };
+  const prior = await existing();
+  if (prior) return prior;
+  if (document.schema === ORDER_SCHEMA) {
     if (ctx.store.planReservation(id)) throw new DaemonHttpError(409, 'ORDER_RESERVED', 'This business ID belongs to a plan.');
     orders.assignment(ws, document);
     await orders.assertBase(ws, document.baseSha);
   } else {
-    const found = ctx.store.getPlan(id);
-    if (found) {
-      matchPlan(found, ws.id, document);
-      const state = await plans.show(ws, id);
-      const taskId = state.steps.find(step => step.externalId === state.activeStepId)?.taskId ?? state.steps.at(-1)?.taskId;
-      return { ...base, stage: 'existing', targetBranch: found.targetBranch, taskId, waiting: state.status === 'ready' };
-    }
     await plans.intake(ws, document, true);
   }
   const preview = await inspectInput(ctx, ws, document);
+  const concurrent = await existing();
+  if (concurrent) return concurrent;
   if (input.stage === 'preview') return preview;
   if (input.stamp !== preview.stamp) throw new DaemonHttpError(409, 'INTAKE_CHANGED', 'Preview the current team and order before confirming.');
   if (document.schema === ORDER_SCHEMA) {

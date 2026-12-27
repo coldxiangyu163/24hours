@@ -3,7 +3,7 @@ import {
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
 import { inspectInput, planPolicy } from './preview.js';
-import { matchPlan, type PlanRecord } from '../store/domains/orders.js';
+import { matchOrder, matchPlan, type PlanRecord } from '../store/domains/orders.js';
 import { WorkOrderService, type Services } from './service.js';
 
 export class WorkPlanService {
@@ -25,7 +25,11 @@ export class WorkPlanService {
       matchPlan(prior, ws.id, contract);
       return { created: false, receipt: await this.show(ws, contract.externalId) };
     }
-    for (const step of contract.steps) this.orders.assignment(ws, stepOrder(step, contract.baseSha));
+    const first = contract.steps[0]!;
+    const seed = this.orders.prepareOrder(ws, stepOrder(first, contract.baseSha), {
+      externalId: contract.externalId, goal: contract.goal, dependsOn: first.dependsOn,
+    });
+    for (const step of contract.steps.slice(1)) this.orders.assignment(ws, stepOrder(step, contract.baseSha));
     for (const id of [contract.externalId, ...contract.steps.map(s => s.externalId)]) {
       if (this.ctx.store.getOrder(id) || this.ctx.store.planReservation(id)) {
         throw new DaemonHttpError(409, 'PLAN_ID_RESERVED', 'An existing order or plan already owns ' + id + '.');
@@ -45,11 +49,9 @@ export class WorkPlanService {
       return { created: false, receipt };
     }
     this.assertPolicy(ws, record);
-    const { created } = this.ctx.store.reservePlan(record);
-    const receipt = created
-      ? await this.advance(ws, contract.externalId, contract.steps[0]!.externalId, contract.baseSha, { expectedVersion: 0, deferStart })
-      : await this.show(ws, contract.externalId);
-    return { created, receipt };
+    const issued = this.ctx.store.createPlan(record, seed);
+    if (issued) await this.orders.afterIntake(ws, issued, deferStart);
+    return { created: !!issued, receipt: await this.show(ws, contract.externalId) };
   }
 
   private assertPolicy(ws: WorkspaceConfig, record: PlanRecord) {
@@ -148,10 +150,10 @@ export class WorkPlanService {
   }
 
   async advance(ws: WorkspaceConfig, id: string, stepId: string, baseSha: string, options: {
-    expectedVersion?: number; stamp?: string; deferStart?: boolean;
+    expectedVersion?: number; stamp?: string;
   } = {}) {
     const { stamp } = options;
-    let deferStart = options.deferStart;
+    let deferStart = false;
     const version = options.expectedVersion ?? this.find(ws, id).controlVersion ?? 0;
     const before = await this.show(ws, id);
     const step = before.steps.find(s => s.externalId === stepId);
@@ -167,7 +169,16 @@ export class WorkPlanService {
     if (stamp !== undefined) {
       const preview = await inspectInput(this.ctx, ws, document, { planId: id, controlVersion: version });
       deferStart = preview.waiting;
-      if (preview.stamp !== stamp) throw new DaemonHttpError(409, 'INTAKE_CHANGED', 'Inspect this step again before starting.');
+      if (preview.stamp !== stamp) {
+        // The same step can claim the lane while a parallel preview reads Git.
+        // Only resolve an exact match. A different occupant changes the decision.
+        const existing = this.ctx.store.getOrder(stepId);
+        if (existing?.plan?.externalId === id) {
+          matchOrder(existing, ws.id, document);
+          return this.show(ws, id);
+        }
+        throw new DaemonHttpError(409, 'INTAKE_CHANGED', 'Inspect this step again before starting.');
+      }
     }
     await this.orders.import(ws, document, {
       plan: { externalId: id, goal: record.contract.goal, dependsOn: item.dependsOn }, planVersion: version, deferStart,

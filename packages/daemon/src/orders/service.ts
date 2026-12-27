@@ -8,7 +8,7 @@ import { newId } from '../execUtil.js';
 import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
 import type { Fact } from '../store/domains/deliveryFacts.js';
-import { executionContract, matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
+import { executionContract, matchOrder, type OrderAttempt, type OrderRecord, type OrderSeed } from '../store/domains/orders.js';
 import { computePaneStartupConfigSignature } from '../pty/platformHelpers.js';
 import { orderMemberMatches, orderPolicyCurrent, orderTransport, orderVotes, reviewKey } from './evidence.js';
 import { rulesForOrder } from './memory.js';
@@ -149,6 +149,27 @@ export class WorkOrderService {
     return { owner, reviewers, advisor };
   }
 
+  prepareOrder(ws: WorkspaceConfig, contract: WorkOrder, plan?: OrderRecord['plan']): OrderSeed {
+    const { owner, reviewers, advisor } = this.assignment(ws, contract);
+    const members = new Set([owner.paneId, ...reviewers.map(p => p.paneId)]);
+    if (advisor) members.add(advisor.paneId);
+    const memberSignatures = Object.fromEntries(ws.panes.filter(p => members.has(p.id))
+      .map(p => [p.id, computePaneStartupConfigSignature(p)]));
+    return {
+      memberSignatures, advisor,
+      workspaceId: ws.id, contract, plan, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
+      repoPath: ws.repoPath, reviewMode: ws.reviewMode ?? 'single', maxAttempts: ws.maxReviewRounds, current: newAttempt(owner),
+    };
+  }
+
+  async afterIntake(ws: WorkspaceConfig, first: ReturnType<Services['store']['createOrder']>, deferStart = false) {
+    if (!first.created) return;
+    this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_created', first.task);
+    // The transaction is committed before checkout preparation or terminal delivery.
+    // Confirming a waiting task does not authorize immediate execution.
+    if (!deferStart) await this.mutate(ws, first.record.contract.externalId, 'start', { attemptId: first.record.current.id });
+  }
+
   async import(ws: WorkspaceConfig, raw: unknown, options: {
     plan?: OrderRecord['plan']; planVersion?: number; deferStart?: boolean;
   } = {}) {
@@ -161,7 +182,7 @@ export class WorkOrderService {
       matchOrder(previous, ws.id, contract);
       return { created: false, receipt: await this.receipt(ws, contract.externalId) };
     }
-    const { owner, reviewers, advisor } = this.assignment(ws, contract);
+    const seed = this.prepareOrder(ws, contract, plan);
     await this.assertBase(ws, contract.baseSha);
     if (this.ctx.store.getWorkspace(ws.id)?.updatedAt !== ws.updatedAt) {
       conflict('ORDER_WORKSPACE_CHANGED', 'Read the current workspace before importing.');
@@ -172,21 +193,8 @@ export class WorkOrderService {
         conflict('PLAN_CHANGED', 'Review the latest plan before creating another step.');
       }
     }
-    const members = new Set([owner.paneId, ...reviewers.map(p => p.paneId)]);
-    if (advisor) members.add(advisor.paneId);
-    const memberSignatures = Object.fromEntries(ws.panes.filter(p => members.has(p.id))
-      .map(p => [p.id, computePaneStartupConfigSignature(p)]));
-    const created = this.ctx.store.createOrder({
-      memberSignatures, advisor,
-      workspaceId: ws.id, contract, plan, reviewers, targetBranch: ws.defaultBranch, policy: verificationPolicy(ws),
-      repoPath: ws.repoPath, reviewMode: ws.reviewMode ?? 'single', maxAttempts: ws.maxReviewRounds, current: newAttempt(owner),
-    });
-    if (created.created) {
-      this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_created', created.task);
-      // A user who confirmed a queued order has not approved immediate execution,
-      // even if the lane became free during the final Git check.
-      if (!options.deferStart) await this.mutate(ws, contract.externalId, 'start', { attemptId: created.record.current.id });
-    }
+    const created = this.ctx.store.createOrder(seed);
+    await this.afterIntake(ws, created, options.deferStart);
     return { created: created.created, receipt: await this.receipt(ws, contract.externalId) };
   }
 

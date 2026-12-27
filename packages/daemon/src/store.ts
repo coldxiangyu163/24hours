@@ -986,7 +986,20 @@ export class DaemonStore {
         AND o.task_id <> ? AND t.archived = 0 AND t.status = 'inbox'
         AND json_extract(o.record_json, '$.current.phase') IN ('dispatching', 'baseline') LIMIT 1`).get(workspaceId, taskId);
   }
-  reservePlan(record: orders.PlanRecord) { return orders.reservePlan(this.ctx, record); }
+  /** Publish the reservation and the first task together. A concurrent lookup
+   * must never see the first step as an eligible, unissued plan. */
+  createPlan(record: orders.PlanRecord, seed: orders.OrderSeed) {
+    return this.runInTransaction(() => {
+      if (!orders.reservePlan(this.ctx, record).created) return;
+      const first = this.createOrder(seed);
+      if (!first.created || first.record.workspaceId !== record.workspaceId ||
+          first.record.plan?.externalId !== record.contract.externalId ||
+          first.record.contract.externalId !== record.contract.steps[0]?.externalId) {
+        throw new DaemonHttpError(409, 'PLAN_CONFLICT', 'Could not reserve the first step of this plan.');
+      }
+      return first;
+    });
+  }
   planReservation(id: string) { return orders.planReservation(this.ctx, id); }
   setPlanPaused(record: orders.PlanRecord, paused: boolean) { orders.setPlanPaused(this.ctx, record, paused); }
 
