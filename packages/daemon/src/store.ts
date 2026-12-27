@@ -984,6 +984,10 @@ export class DaemonStore {
     this.stmt('UPDATE work_plans SET paused = ? WHERE external_id = ?').run(+paused, id);
   }
 
+  orderIdForTask(workspaceId: string, taskId: string): string | undefined {
+    return this.stmt('SELECT external_id FROM work_orders WHERE workspace_id = ? AND task_id = ?')
+      .get(workspaceId, taskId)?.external_id as string | undefined;
+  }
   getOrder(externalId: string) { return orders.findOrder(this.ctx, externalId); }
   recentOrders(workspaceId: string, limit: number) { return orders.listOrders(this.ctx, workspaceId, limit); }
   assignedWorkload(workspaceId: string) {

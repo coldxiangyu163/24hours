@@ -34,6 +34,7 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
   useEffect(() => {
     let active = true;
     let request: AbortController | undefined;
+    const recipients = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
       request?.abort();
@@ -42,7 +43,14 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
       const controller = request = new AbortController();
       void apiClient.getOrder(workspaceId, id, controller.signal).then(receipt => {
         if (active && !controller.signal.aborted) {
-          setView(matchesOrder(receipt, workspaceId, taskId, id) ? { receipt, loading: false } : { loading: false, error: true });
+          recipients.clear();
+          if (!matchesOrder(receipt, workspaceId, taskId, id)) { setView({ loading: false, error: true }); return; }
+          if (!receipt.merged) {
+            recipients.add(receipt.owner.paneId);
+            for (const vote of receipt.reviewers) recipients.add(vote.member.paneId);
+            if (receipt.synthesis) recipients.add(receipt.synthesis.member.paneId);
+          }
+          setView({ receipt, loading: false });
         }
       }).catch(() => {
         if (active && !controller.signal.aborted) setView({ loading: false, error: true });
@@ -59,10 +67,11 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
     const paneStatus = new Map<string, string>();
     const unsubscribe = wsClient.onEvent(e => {
       if (e.type === 'pty:status' && e.workspaceId === workspaceId) {
-        const current = e.state.activeTaskId === taskId ? e.state.status : '';
+        if (!recipients.has(e.paneId) && e.state.activeTaskId !== taskId) return;
+        const current = [e.state.status, e.state.stalled, e.state.needsRestart, e.state.activeTaskId].join('/');
         const previous = paneStatus.get(e.paneId);
         paneStatus.set(e.paneId, current);
-        if (current !== previous && (current === 'idle' || current === 'done' || (!current && previous))) invalidate();
+        if (current !== previous) invalidate();
         return;
       }
       if (e.type === 'board:updated' && e.workspaceId === workspaceId && (e.taskId === taskId || !e.taskId) ||

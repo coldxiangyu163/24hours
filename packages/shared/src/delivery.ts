@@ -1,13 +1,14 @@
 import type { ProjectMemory } from './projectMemory.js';
 import type { OrderReceipt, WorkOrder } from './orders.js';
 import type { ResourceReport } from './resources.js';
-import type { WorkspaceDigest } from './types/api.js';
+import type { DigestMergedTaskItem, WorkspaceDigest } from './types/api.js';
 import type { PlanReceipt, WorkPlan } from './workPlans.js';
 
 export type DeliveryItem = Pick<OrderReceipt,
-  'taskId' | 'externalId' | 'taskNumber' | 'owner' | 'goal' | 'plan' | 'status' | 'next' | 'blockers' |
+  'taskId' | 'externalId' | 'taskNumber' | 'owner' | 'goal' | 'plan' | 'status' | 'waitingFor' | 'next' | 'blockers' |
   'candidateSha' | 'accepted' | 'acceptedAt' | 'attempt' | 'maxAttempts' | 'attemptId'> & {
   risks: number;
+  riskPreview?: string;
   checks: number;
   passed: number;
   reviews: number;
@@ -40,6 +41,18 @@ export interface PatrolSignal {
   title?: string;
 }
 
+export interface DeliveryMerge extends DigestMergedTaskItem {
+  order?: {
+    externalId: string;
+    owner: string;
+    candidateSha?: string;
+    confirmed: boolean;
+    summary?: string;
+    risks: number;
+    riskPreview?: string;
+  };
+}
+
 export interface DeliveryOverview {
   workspaceId: string;
   observedAt: string;
@@ -54,7 +67,7 @@ export interface DeliveryOverview {
   memory: ProjectMemory;
   recentFailures: DeliveryFailure[];
   patrolSignals: PatrolSignal[];
-  digest: Pick<WorkspaceDigest, 'mergedTasks' | 'mergedCount' | 'externalMergedCount' | 'patrols' | 'reviews'>;
+  digest: Pick<WorkspaceDigest, 'mergedCount' | 'externalMergedCount' | 'patrols' | 'reviews'> & { mergedTasks: DeliveryMerge[] };
 }
 
 export interface IntakeResult {

@@ -95,7 +95,8 @@ describe('bounded external work orders', () => {
     const results = await Promise.all(Array.from({ length: 5 }, () => f.intake()));
     expect(results.map(r => r.status).sort()).toEqual([200, 200, 200, 200, 201]);
     const receipt = await f.show();
-    expect(receipt).toMatchObject({ status: 'dispatched', accepted: false, merged: false, delivery: { status: 'queued' } });
+    expect(receipt).toMatchObject({ status: 'dispatched', next: 'start_recipient', accepted: false, merged: false,
+      waitingFor: { paneId: f.first, reason: 'stopped', role: 'dev' }, delivery: { status: 'queued' } });
     expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
     const summary = f.store.listTasks(f.ws.id, { compact: true })[0]!;
     expect(summary.metadata).toEqual({ deliveryOrderId: f.order.externalId });
@@ -192,7 +193,9 @@ describe('bounded external work orders', () => {
     const original = (await f.intake()).data;
     const checkout = await f.receive(original);
     const outside = commit(checkout, 'outside', 'other.txt');
-    const submit = (attemptId: string, headSha: string) => f.action('submit', { attemptId, headSha, risks: [], summary: 'Changes' }, f.first);
+    const submit = (attemptId: string, headSha: string) => f.action('submit', {
+      attemptId, headSha, risks: ['Unverified native IME'], summary: 'Changes',
+    }, f.first);
     const rejected = (await submit(original.attemptId, outside)).data;
     expect(rejected).toMatchObject({ status: 'rework', artifacts: [{ path: 'other.txt' }], blockers: expect.arrayContaining(['ORDER_SCOPE']) });
     expect(rejected.verification).toBeUndefined();
@@ -230,7 +233,12 @@ describe('bounded external work orders', () => {
     expect(audit.entries[0]).toMatchObject({ event: 'merged', proof: { actor: 'human', result: 'matched',
       candidateSha: headSha, submittedSha: headSha, verificationSha: headSha, approvals: [headSha] } });
     expect(JSON.stringify(audit)).not.toMatch(/Missing edge case|git grep|Repaired/);
-    expect(home).toMatchObject({ sinceHours: 168, orders: [], digest: { mergedCount: 1, mergedTasks: [{ mergedSha: headSha }] } });
+    expect(home).toMatchObject({ sinceHours: 168, orders: [], digest: { mergedCount: 1, mergedTasks: [{
+      mergedSha: headSha, order: { confirmed: true, candidateSha: headSha, risks: 1, riskPreview: 'Unverified native IME' },
+    }] } });
+    const digest = await f.call(API_ROUTES.workspaceDigest(f.ws.id));
+    expect(digest.status).toBe(200);
+    expect(JSON.stringify(digest.data)).not.toContain('Unverified native IME');
     expect((await f.call(API_ROUTES.delivery(f.ws.id) + '?hours=any')).status).toBe(400);
     expect(merged).toMatchObject({
       status: 'merged', accepted: true, merged: true, candidateSha: headSha, mergeReceipt: { headSha, pushed: false },
@@ -659,7 +667,8 @@ describe('separate synthesis and review roles', () => {
     expect(f.submitted.synthesis?.delivery.status).toBe('not_sent');
     expect((await f.review(a!)).data).toMatchObject({ status: 'review', accepted: false, next: 'await_independent_review' });
     const second = await f.review(b!);
-    expect(second.data).toMatchObject({ status: 'review', accepted: false, next: 'await_advisor',
+    expect(second.data).toMatchObject({ status: 'review', accepted: false, next: 'start_recipient',
+      waitingFor: { paneId: f.advisor.id, role: 'advisor', reason: 'stopped' },
       reviewers: [{ decision: 'approved' }, { decision: 'approved' }],
       synthesis: { member: { paneId: f.advisor.id }, delivery: { status: 'queued' } } });
     expect((await f.review(b!)).data.synthesis?.delivery.id).toBe(second.data.synthesis?.delivery.id);
@@ -670,6 +679,9 @@ describe('separate synthesis and review roles', () => {
     expect(f.store.countHandoffs(f.ws.id, { taskId: f.submitted.taskId })).toBe(4);
     expect((await f.review(f.advisor.id)).status).toBe(409);
     f.deliver(prompt.id);
+    expect(await f.show()).toMatchObject({ next: 'await_advisor', waitingFor: { reason: 'interrupted', paneId: f.advisor.id } });
+    f.daemon.ptyManager.handleHookEvent({ workspaceId: f.ws.id, paneId: f.advisor.id, event: 'SessionStart' });
+    expect((await f.show()).waitingFor).toBeUndefined();
     const approved = (await f.review(f.advisor.id)).data;
     expect(approved).toMatchObject({ accepted: true, status: 'accepted', merged: false,
       synthesis: { decision: 'approved', headSha: f.headSha } });

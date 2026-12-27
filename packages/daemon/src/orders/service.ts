@@ -1,6 +1,6 @@
 import {
   canReceiveTaskPrompt, fullOrderSha, isRecord, onlyKeys, parseWorkOrder, validOrderId, validOrderText,
-  type OrderCompletion, type OrderMember, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
+  type OrderCompletion, type OrderMember, type OrderReceipt, type OrderReview, type Task, type WorkspaceConfig, type WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../errors.js';
 import { newId } from '../execUtil.js';
@@ -56,8 +56,27 @@ export class WorkOrderService {
     return order;
   }
 
-  receipt(ws: WorkspaceConfig, id: string) {
-    return readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id));
+  async receipt(ws: WorkspaceConfig, id: string) {
+    const receipt = await readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id));
+    if (!['dispatched', 'received', 'review'].includes(receipt.status)) return receipt;
+    const needs: { member: OrderMember; delivery: OrderReceipt['delivery']; role: 'dev' | 'review' | 'advisor' }[] =
+      receipt.execution ? receipt.reviewers.filter(r => !r.decision).map(r => ({ ...r, role: 'review' })) :
+        [{ member: receipt.owner, delivery: receipt.delivery, role: 'dev' }];
+    if (receipt.synthesis && !receipt.synthesis.decision) needs.push({ ...receipt.synthesis, role: 'advisor' });
+    const panes = this.ctx.ptyManager.listWorkspacePaneStates(ws.id, ws.panes, ws.repoPath);
+    for (const { member, delivery, role } of needs) {
+      if (!delivery.id || delivery.status === 'writing') continue;
+      const runtime = panes.find(p => p.paneId === member.paneId);
+      if (!runtime) continue;
+      const reason = runtime.status === 'exited' ? (delivery.status === 'delivered' ? 'interrupted' : 'stopped') :
+        runtime.needsRestart ? 'restart' : runtime.stalled ? 'stalled' :
+          runtime.status === 'waiting_input' || runtime.status === 'blocked' ? 'input' : undefined;
+      if (!reason) continue;
+      receipt.waitingFor = { paneId: member.paneId, name: member.name, role, reason, handoffId: delivery.id };
+      if (reason === 'stopped') receipt.next = 'start_recipient';
+      break;
+    }
+    return receipt;
   }
 
   private save(order: OrderRecord, fact?: Fact) {

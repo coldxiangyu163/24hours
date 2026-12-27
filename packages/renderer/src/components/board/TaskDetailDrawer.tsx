@@ -1685,7 +1685,8 @@ function TaskEditor({
                 </button>}
               </div>
             )}
-            {order ? <OrderPanel key={order} task={task} externalId={order} panes={panes}
+            {order ? <OrderPanel key={order} task={task} externalId={order} panes={panes} onPane={openTerminal}
+              visiblePaneLinks={[headerTargetPane?.id ?? '', ...unresolved.map(h => h.toPaneId)]}
               onChanges={() => { setActiveTab('changes'); tabRefs.current.changes?.focus(); }} onFeedback={openFeedback} /> : <div
               className="space-y-1.5"
               onPaste={(e: ClipboardEvent<HTMLDivElement>) => {

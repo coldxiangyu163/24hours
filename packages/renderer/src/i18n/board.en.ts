@@ -396,6 +396,17 @@ export const BOARD_EN = {
   'order.compose.clear': 'Discard this order draft?',
   'order.compose.draft': 'Resume order',
 
+  'order.home.historicalRisk': 'Unverified at delivery ({n})',
+
+  'order.wait.stopped': '{name} is stopped. Start that terminal to deliver the queued request.',
+  'order.wait.interrupted': '{name} exited after delivery. Inspect its history before deciding how to continue.',
+  'order.wait.input': '{name} is waiting for your input. Check the prompt in the terminal.',
+  'order.wait.stalled': '{name} may have stalled. Inspect its last output before taking action.',
+  'order.wait.restart': '{name} has different startup settings. Check the client before continuing.',
+  'order.wait.title': 'Waiting for startup',
+  'order.wait.inspect': 'Check terminal',
+  'order.next.start_recipient': 'Start the stopped recipient to continue.',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

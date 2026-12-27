@@ -398,6 +398,17 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'order.compose.clear': '丢弃这份委托草稿？',
   'order.compose.draft': '继续填写委托',
 
+  'order.home.historicalRisk': '交付时未覆盖 {n} 项',
+
+  'order.wait.stopped': '{name} 已停止，启动对应终端后才能送达队列中的请求。',
+  'order.wait.interrupted': '{name} 在送达后退出，请先核对终端记录再决定下一步。',
+  'order.wait.input': '{name} 正在等待输入，请先查看终端提示。',
+  'order.wait.stalled': '{name} 可能已停滞，请核对最近输出。',
+  'order.wait.restart': '{name} 的启动配置已变化，请先核对客户端。',
+  'order.wait.title': '等待启动',
+  'order.wait.inspect': '核对终端',
+  'order.next.start_recipient': '请启动接收任务的终端。',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

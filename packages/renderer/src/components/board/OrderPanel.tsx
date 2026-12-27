@@ -17,11 +17,12 @@ const quiet = 'text-[var(--text-muted)]';
 const caption = 'text-[0.6875rem] font-medium text-[var(--text-muted)]';
 const row = 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1';
 const field = 'focus-ring block w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-2 text-[0.8125rem] text-[var(--text-primary)]';
-type Props = { task: Task; externalId: string; panes: readonly PaneConfig[]; onChanges: () => void; onFeedback: () => void };
+type Props = { task: Task; externalId: string; panes: readonly PaneConfig[]; onChanges: () => void; onFeedback: () => void; onPane?: (id: string) => void; visiblePaneLinks: readonly string[] };
 type ReceiptState = ReturnType<typeof useOrderReceipt>;
 type Translate = ReturnType<typeof useI18n>['t'];
 
-export function orderNext(t: Translate, receipt: Pick<OrderReceipt, 'next' | 'blockers'>) {
+export function orderNext(t: Translate, receipt: Pick<OrderReceipt, 'next' | 'blockers' | 'waitingFor'>) {
+  if (receipt.waitingFor) return t(`order.wait.${receipt.waitingFor.reason}`, { name: receipt.waitingFor.name });
   const blocker = receipt.blockers.map(b => 'order.blocker.' + b).find(key => Object.hasOwn(EN_MESSAGES, key));
   const key = blocker ?? 'order.next.' + receipt.next;
   return t(Object.hasOwn(EN_MESSAGES, key) ? key as TranslationKey : 'order.next.resolve_blocker');
@@ -52,7 +53,7 @@ function Progress({ value }: { value: OrderReceipt }) {
   );
 }
 
-function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Props, 'panes' | 'onChanges' | 'onFeedback'> & {
+function OrderActions({ state, receipt, panes, onChanges, onFeedback, onPane }: Pick<Props, 'panes' | 'onChanges' | 'onFeedback' | 'onPane'> & {
   state: ReceiptState; receipt: OrderReceipt;
 }) {
   const { t } = useI18n();
@@ -124,9 +125,13 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
       </div>
     </form>
   );
-  if (!actions.length && !missing.length && (receipt.merged || !receipt.candidateSha)) return null;
+  if (!(receipt.waitingFor && onPane) && !actions.length && !missing.length && (receipt.merged || !receipt.candidateSha)) return null;
   return (
     <div className={row}>
+      {receipt.waitingFor && onPane && <button type="button" className={secondary} data-testid="order-open-terminal"
+        onClick={() => onPane(receipt.waitingFor!.paneId)}>
+        {t('board.drawer.openTerminal', { name: receipt.waitingFor.name })}
+      </button>}
       {actions.map(action => <button key={action} type="button" data-testid={'order-' + action} className={primary}
         disabled={disabled} onClick={() => { setHead(receipt.currentHeadSha); setForm(action); }}>
         {action === 'retry' && <RotateCcw aria-hidden className="size-3.5" />}
@@ -253,14 +258,14 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
   );
 }
 
-export function OrderPanel({ task, externalId, panes, onChanges, onFeedback }: Props) {
+export function OrderPanel({ task, externalId, panes, onChanges, onFeedback, onPane, visiblePaneLinks }: Props) {
   const { t, locale } = useI18n();
   const title = useId();
   const state = useOrderReceipt(task.workspaceId, task.id, externalId);
   const { receipt, loading, error } = state;
   const waiting = state.saving || loading;
   const positive = receipt?.accepted && !waiting;
-  const issue = receipt && ['blocked', 'unknown', 'rework'].includes(receipt.status);
+  const issue = receipt && (receipt.waitingFor || ['blocked', 'unknown', 'rework'].includes(receipt.status));
   const when = receipt?.observedAt && new Date(receipt.observedAt);
   const time = when && Number.isFinite(when.getTime()) ? when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : '';
   return (
@@ -296,7 +301,8 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback }: P
         <div className="space-y-3 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3 @[24rem]:p-3.5">
           <div className={row}>
             <span role="status" data-testid="order-status" className={'text-[0.8125rem] font-semibold ' +
-              (positive ? green : issue ? amber : 'text-[var(--text-primary)]')}>{waiting ? t('order.fetch') : t(`order.status.${receipt.status}`)}</span>
+              (positive ? green : issue ? amber : 'text-[var(--text-primary)]')}>{waiting ? t('order.fetch') :
+                receipt.waitingFor ? t(receipt.waitingFor.reason === 'stopped' ? 'order.wait.title' : 'order.wait.inspect') : t(`order.status.${receipt.status}`)}</span>
             <div className={row + ' ml-auto text-[0.6875rem]'}>
               {receipt.candidateSha && <>
                 <code title={receipt.candidateSha} className="font-medium text-[var(--text-primary)]">{receipt.candidateSha.slice(0, 8)}</code>
@@ -313,7 +319,8 @@ export function OrderPanel({ task, externalId, panes, onChanges, onFeedback }: P
             <p className={amber}>{t('order.actual')} <code title={receipt.currentHeadSha}>{receipt.currentHeadSha.slice(0, 8)}</code></p>}
           {!!receipt.scopeViolations?.length && <p className={amber}>{t('order.scope')} · {receipt.scopeViolations.join(', ')}</p>}
           {!waiting && <p data-testid="order-next">{orderNext(t, receipt)}</p>}
-          <OrderActions key={receipt.attemptId} state={state} receipt={receipt} panes={panes} onChanges={onChanges} onFeedback={onFeedback} />
+          <OrderActions key={receipt.attemptId} state={state} receipt={receipt} panes={panes} onChanges={onChanges} onFeedback={onFeedback}
+            onPane={receipt.waitingFor && visiblePaneLinks.includes(receipt.waitingFor.paneId) ? undefined : onPane} />
         </div>
         {!!receipt.risks.length && <section className="flex items-start gap-2" data-testid="order-risks">
           <CircleAlert className={'mt-0.5 size-4 shrink-0 ' + amber} aria-hidden />

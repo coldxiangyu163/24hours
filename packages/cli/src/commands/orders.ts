@@ -16,6 +16,7 @@ function summary(order: OrderReceipt) {
     'Delivery: ' + order.delivery.status + '  Received: ' + (order.receivedAt ?? 'unconfirmed'),
     'Base: ' + order.targetBranch + ' @ ' + order.baseSha,
     'Candidate: ' + (order.candidateSha ?? 'none') + (order.merged ? '' : '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed')),
+    ...(order.waitingFor ? ['Check terminal: ' + order.waitingFor.name + ' (' + order.waitingFor.paneId + ') · ' + order.waitingFor.reason] : []),
     'Execution: ' + (order.execution?.summary ?? 'unconfirmed'),
     ...order.acceptance.map(a => '[' + a.outcome + '] ' + a.description + ' (' + a.checkId + ')'),
     ...(order.measurements ?? []).map(m => 'Metric: ' + m.metric.key + ' ' + (m.baseline ?? '?') + ' → ' +

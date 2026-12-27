@@ -144,7 +144,7 @@ export function TeamPanel({ report, refresh }: { report: ResourceReport; refresh
                   </span>
                   <span className={small + ' flex flex-wrap items-center gap-x-2 pl-4'}>
                     <span>{t('order.home.load', { a: m.assigned, q: m.queued })}</span>
-                    <span>{t(`order.home.capacity.${m.capacity}`, { n: quota?.remaining ?? 0 })}</span>
+                    {state !== m.capacity && <span>{t(`order.home.capacity.${m.capacity}`, { n: quota?.remaining ?? 0 })}</span>}
                   </span>
                 </button>
                 {open && <div className="space-y-2 pb-3">

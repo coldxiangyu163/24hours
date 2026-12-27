@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
-  House, Inbox, Kanban, Upload, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
+  House, Inbox, Kanban, Plus, Upload, Loader2, RefreshCw, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
 import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
+import { draftKey, useWindowDraftKeys } from '../../store/windowDrafts';
 import { deliveryStartKey, readStorage, removeStorage, writeStorage } from '../../store/storagePrefs';
 import { useAppStore } from '../../store/appStore';
 import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
@@ -38,7 +39,7 @@ function Rows({ children, limit = 5 }: { children: ReactNode[]; limit?: number }
 
 function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
   const { t } = useI18n();
-  const issue = ['unknown', 'rework', 'blocked'].includes(order.status);
+  const issue = order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status);
   const Icon = order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
   return <button type="button" className={row} onClick={open} data-testid={'delivery-order-' + order.taskId}>
     <Icon aria-hidden className={'mt-0.5 size-4 shrink-0 self-start ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')} />
@@ -46,7 +47,7 @@ function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
       <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="min-w-0 text-[0.8125rem] font-medium text-[var(--text-primary)]">{order.goal}</span>
         <span className={'text-[0.6875rem] font-medium ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')}>
-          {t(`order.status.${order.status}`)}
+          {order.waitingFor ? t(order.waitingFor.reason === 'stopped' ? 'order.wait.title' : 'order.wait.inspect') : t(`order.status.${order.status}`)}
         </span>
       </span>
       <span className="line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
@@ -57,8 +58,10 @@ function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
         {order.candidateSha && <code title={order.candidateSha}>{order.candidateSha.slice(0, 8)}</code>}
         <span>{t('order.home.passed', { passed: order.passed, total: order.checks })}</span>
         <span>{t('order.home.reviewed', { passed: order.approved, total: order.reviews })}</span>
-        {order.risks > 0 && <span className={amber}>{t('order.home.risks', { n: order.risks })}</span>}
       </span>
+      {!!order.risks && <span className={'line-clamp-2 text-[0.6875rem] leading-relaxed ' + amber}>
+        {t('order.home.risks', { n: order.risks })}{order.riskPreview && ' · ' + order.riskPreview}
+      </span>}
     </span>
     <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
   </button>;
@@ -68,6 +71,9 @@ interface Props { workspace: WorkspaceConfig; onOpenDigest: () => void; onOpenIn
 
 export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const { locale, t } = useI18n();
+  const orderDraftKey = useAppStore(s => draftKey(s, 'order-form', workspace.id));
+  const draftKeys = useWindowDraftKeys();
+  const startLabel = t(orderDraftKey && draftKeys.has(orderDraftKey) ? 'order.compose.draft' : 'order.compose.new');
   const startupKey = useAppStore(s => deliveryStartKey(s, workspace.id));
   const [pinned, setPinned] = useState(() => readStorage(startupKey) === '1');
   const [prefError, setPrefError] = useState(false);
@@ -110,7 +116,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
     } catch { if (valid()) setMissing(true); }
     finally { if (valid()) setOpening(undefined); }
   };
-  const issues = data?.orders.filter(o => ['blocked', 'unknown', 'rework'].includes(o.status)) ?? [];
+  const issues = data?.orders.filter(o => o.waitingFor || ['blocked', 'unknown', 'rework'].includes(o.status)) ?? [];
   const accepted = data?.orders.filter(o => o.accepted) ?? [];
   const active = data?.orders.filter(o => !issues.includes(o) && !accepted.includes(o)) ?? [];
   const others = tasks.filter(task => !orderId(task) && !task.archived && (task.status === 'active' || task.status === 'review') &&
@@ -143,7 +149,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
       <span className="min-w-0 flex-1 text-[0.8125rem] font-medium">{t('order.memory.pending', { n: revisit })}</span>
       <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
     </button>] : []),
-    ...attention.map(item => {
+    ...attention.filter(item => !('paneId' in item) || !issues.some(o => o.waitingFor?.paneId === item.paneId)).map(item => {
       const target = 'paneId' in item ? item.paneId : item.taskId;
       return <button type="button" className={row} key={item.kind + target} data-testid={'delivery-attention-' + target}
         onClick={() => 'paneId' in item ? jumpToPane(item.paneId) : void openTask(item.taskId, item.kind === 'requirement')}>
@@ -200,11 +206,16 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
             </div>
             {prefError && <span role="alert" className={amber + ' text-xs'}>{t('order.home.prefFailed')}</span>}
           </div>
-            <button type="button" onClick={() => setIntake('json')} data-testid="delivery-import" aria-haspopup="dialog"
-              aria-label={t('order.intake.open')} title={t('order.intake.open')}
-              className={primary + ' @max-[22rem]:px-1.5'}>
-              <Upload className="size-3.5" aria-hidden /><span className="hidden @[22rem]:inline">{t('order.intake.open')}</span>
+          <div className="inline-flex shrink-0 gap-1.5">
+            <button type="button" className={primary + ' @max-[22rem]:px-1.5'} data-testid="delivery-compose"
+              aria-haspopup="dialog" aria-label={startLabel} title={startLabel} onClick={() => setIntake('form')}>
+              <Plus className="size-3.5" aria-hidden /><span className="hidden @[22rem]:inline">{startLabel}</span>
             </button>
+            <button type="button" onClick={() => setIntake('json')} data-testid="delivery-import" aria-haspopup="dialog"
+              aria-label={t('order.intake.open')} title={t('order.intake.open')} className={outline + ' @max-[22rem]:px-1.5'}>
+              <Upload className="size-3.5" aria-hidden /><span className="hidden @[47rem]:inline">{t('order.intake.open')}</span>
+            </button>
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1 @max-[35rem]:basis-full @[21rem]:gap-2">
             <div role="group" aria-label={t('order.home.window')}
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
@@ -267,11 +278,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                 </p>}
               </section>
               <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-accepted">
-                <h3 className={heading}>{t('order.home.accepted')}
-                  <button type="button" className={soft + ' -my-1 ml-auto'} data-testid="delivery-compose" onClick={() => setIntake('form')}>
-                    {t('order.compose.new')}
-                  </button>
-                </h3>
+                <h3 className={heading}>{t('order.home.accepted')}</h3>
                 {accepted.length ? <Rows>{accepted.map(showOrder)}</Rows> :
                   <p className={small + ' px-4 pb-4'}>{t('order.home.noneAccepted')}</p>}
               </section>
@@ -279,11 +286,21 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                 <h3 className={heading}>{t('order.home.history')}<span className={small}>{t(hours === 24 ? 'order.home.day' : 'order.home.week')}</span></h3>
                 {data.digest.mergedTasks.length ? <Rows>{data.digest.mergedTasks.map(item =>
                   <button type="button" className={row} key={item.id} data-testid={'delivery-merged-' + item.id} onClick={() => void openTask(item.id)}>
-                    <GitMerge aria-hidden className={'size-4 shrink-0 ' + green} />
+                    {item.order && !item.order.confirmed ? <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+                      : <GitMerge aria-hidden className={'size-4 shrink-0 ' + green} />}
                     <span className="min-w-0 flex-1 space-y-1">
                       <span className="line-clamp-2 text-[0.8125rem] font-medium text-[var(--text-primary)]">{item.title}</span>
-                      {item.conclusion && <span className="line-clamp-2 text-xs text-[var(--text-secondary)]">{item.conclusion}</span>}
+                      {(item.conclusion || item.order?.summary) && <span className="line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                        {item.conclusion || item.order?.summary}
+                      </span>}
+                      {item.order && !item.order.confirmed && <span className={'block text-xs ' + amber}>{t('order.audit.unknown')}</span>}
+                      {item.order?.riskPreview && <span data-testid="merged-risk" className={'line-clamp-2 text-[0.6875rem] leading-relaxed ' + amber}>
+                        {t('order.home.historicalRisk', { n: item.order.risks })} · {item.order.riskPreview}
+                      </span>}
                       <span className={small + ' flex flex-wrap items-center gap-x-2'}>
+                        {item.order && <span>{item.order.owner}</span>}
+                        {item.order?.candidateSha && item.order.candidateSha !== item.mergedSha &&
+                          <code title={item.order.candidateSha}>{item.order.candidateSha.slice(0, 8)} →</code>}
                         <span>{t(item.source === 'external_pr' ? 'order.home.external' : 'order.home.local')}</span>
                         {item.mergedSha && <code title={item.mergedSha}>{item.mergedSha.slice(0, 8)}</code>}
                         <time dateTime={item.mergedAt}>{formatRelativeTime(item.mergedAt, locale)}</time>

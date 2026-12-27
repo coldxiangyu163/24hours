@@ -105,6 +105,13 @@ export interface OrderReceipt {
   revision: number;
   observedAt: string;
   actions: ('start' | 'retry')[];
+  waitingFor?: {
+    paneId: string;
+    name: string;
+    role: 'dev' | 'review' | 'advisor';
+    reason: 'stopped' | 'interrupted' | 'input' | 'stalled' | 'restart';
+    handoffId?: string;
+  };
   externalId: string;
   workspaceId: string;
   taskId: string;

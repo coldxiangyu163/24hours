@@ -1,4 +1,4 @@
-import type { DeliveryItem, DeliveryOverview, DeliveryPlan, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryItem, DeliveryMerge, DeliveryOverview, DeliveryPlan, WorkspaceConfig } from '@24hours/shared';
 import { patrolSignals } from '../patrolEngine.js';
 import { buildWorkspaceDigest } from '../digest.js';
 import { DaemonHttpError } from '../errors.js';
@@ -6,6 +6,12 @@ import { projectMemory } from './memory.js';
 import { WorkPlanService } from './plans.js';
 import { resourceReport } from './resources.js';
 import { WorkOrderService, type Services } from './service.js';
+
+function excerpt(text: string | undefined, limit: number) {
+  if (!text) return undefined;
+  const chars = Array.from(text);
+  return chars.length > limit ? chars.slice(0, limit).join('') + '…' : text;
+}
 
 /** Bound simultaneous Git reads even on projects with a large backlog. */
 async function readBatches<T, R>(items: T[], read: (item: T) => Promise<R>) {
@@ -23,11 +29,11 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
     const r = await orders.receipt(ws, id);
     return {
       externalId: id, taskId: r.taskId, taskNumber: r.taskNumber, owner: r.owner, goal: r.goal, plan: r.plan,
-      status: r.status, next: r.next, blockers: r.blockers, candidateSha: r.candidateSha, accepted: r.accepted,
+      status: r.status, waitingFor: r.waitingFor, next: r.next, blockers: r.blockers, candidateSha: r.candidateSha, accepted: r.accepted,
       acceptedAt: r.acceptedAt, attempt: r.attempt, maxAttempts: r.maxAttempts, attemptId: r.attemptId,
       checks: r.acceptance.length, passed: r.acceptance.filter(c => c.outcome === 'passed').length,
       reviews: r.reviewers.length, approved: r.reviewers.filter(v => v.decision === 'approved' && v.headSha === r.candidateSha).length,
-      risks: r.risks.length, summary: r.execution?.summary.slice(0, 320),
+      risks: r.risks.length, riskPreview: excerpt(r.risks[0], 160), summary: excerpt(r.execution?.summary, 320),
     };
   });
   const summaries = await readBatches(recentPlans.slice(0, 8), async (record): Promise<DeliveryPlan> => {
@@ -53,11 +59,23 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
   const digest = buildWorkspaceDigest(ctx.store, ws.id, { sinceHours });
   if (!digest) throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', 'Workspace not found.');
   const { mergedTasks, mergedCount, externalMergedCount, patrols, reviews } = digest;
+  // Keep risk text local to this authenticated view. Never add it to the optional outbound digest.
+  const recent = await readBatches(mergedTasks.slice(0, 40), async (item): Promise<DeliveryMerge> => {
+    if (item.source === 'external_pr') return item;
+    const id = ctx.store.orderIdForTask(ws.id, item.id);
+    if (!id) return item;
+    const r = await orders.receipt(ws, id);
+    const confirmed = r.merged && r.accepted && r.mergeReceipt?.mergedSha === item.mergedSha;
+    return { ...item, order: {
+      externalId: id, owner: r.owner.name, candidateSha: r.candidateSha, confirmed,
+      summary: excerpt(r.execution?.summary, 320), risks: r.risks.length, riskPreview: excerpt(r.risks[0], 160),
+    } };
+  });
   return {
     repositoryPrefix, patrolSignals: patrolSignals(ctx.store, ws),
     workspaceId: ws.id, observedAt: digest.generatedAt, sinceHours, memory, recentFailures, resources: resourceReport(ctx, ws),
     orders: open.filter(o => o.status !== 'merged' && o.status !== 'retired'), ordersTruncated: ids.length > 40,
     plans: summaries, plansTruncated: recentPlans.length > 8,
-    digest: { mergedTasks: mergedTasks.slice(0, 40), mergedCount, externalMergedCount, patrols, reviews },
+    digest: { mergedTasks: recent, mergedCount, externalMergedCount, patrols, reviews },
   };
 }
