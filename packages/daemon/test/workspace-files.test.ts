@@ -105,6 +105,61 @@ async function patchCwd(daemon: DaemonServerHandle, workspaceId: string, paneId:
 }
 
 describe('workspace file HTTP routes', () => {
+  it('reads one registered task checkout across files, search, worktree changes and commit history', async () => {
+    const { daemon, workspace, repoPath, fixture } = await setup();
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+    git(repoPath, 'init', '-b', 'main');
+    git(repoPath, 'config', 'user.name', '24hours Test');
+    git(repoPath, 'config', 'user.email', 'test@24hours.local');
+    writeFileSync(join(repoPath, 'shared.txt'), 'main\n');
+    git(repoPath, 'add', 'shared.txt');
+    git(repoPath, 'commit', '-m', 'main');
+    const { id } = workspace;
+    const checkout = (branchName: string) => {
+      const task = daemon.store.createTask(id, { title: branchName, status: 'active' })!;
+      const worktreePath = join(fixture, branchName);
+      git(repoPath, 'worktree', 'add', '-b', branchName, worktreePath);
+      writeFileSync(join(worktreePath, 'shared.txt'), 'commit in ' + branchName + '\n');
+      git(worktreePath, 'commit', '-am', branchName);
+      writeFileSync(join(worktreePath, 'shared.txt'), 'pending in ' + branchName + '\n');
+      daemon.store.updateTask(id, task.id, { branchName, worktreePath });
+      return { taskId: task.id, path: worktreePath, sha: git(worktreePath, 'rev-parse', 'HEAD') };
+    };
+    const first = checkout('one');
+    const second = checkout('two');
+    for (const [name, task] of [['one', first], ['two', second]] as const) {
+      const selected = { taskId: task.taskId };
+      const expected = { ...selected, rootPath: realpathSync.native(task.path) };
+      expect(await list(daemon, id, selected)).toMatchObject(expected);
+      expect(await read(daemon, id, { ...selected, path: 'shared.txt', rootPath: repoPath }))
+        .toMatchObject({ ...expected, content: 'pending in ' + name + '\n' });
+      const search = await get(daemon, API_ROUTES.workspaceFilesSearch(id), { ...selected, q: 'shared' });
+      expect(await search.json()).toMatchObject({ ...expected, matches: [{ path: 'shared.txt' }] });
+      const changes = await get(daemon, API_ROUTES.workspaceGitChanges(id), selected);
+      const diff = await changes.json();
+      expect(diff).toMatchObject({ ...selected, branch: name, headSha: task.sha, files: [{ path: 'shared.txt' }] });
+      expect(JSON.stringify(diff)).toContain('pending in ' + name);
+      const commits = await get(daemon, API_ROUTES.workspaceGitCommits(id), { ...selected, limit: '1' });
+      expect(await commits.json()).toMatchObject({ ...selected, branch: name, commits: [{ sha: task.sha }] });
+      const detail = await get(daemon, API_ROUTES.workspaceGitCommitDetail(id, task.sha), { ...selected, file: 'shared.txt' });
+      expect(await detail.json()).toMatchObject({ ...selected, commit: { sha: task.sha, subject: name } });
+    }
+    const pane = daemon.store.createPane(id, shellPane)!;
+    const other = daemon.store.createWorkspace({ name: 'Other', repoPath, panes: [] });
+    const noCheckout = daemon.store.createTask(id, { title: 'no worktree' })!;
+    git(first.path, 'switch', '-c', 'moved');
+    for (const route of [API_ROUTES.workspaceFiles, API_ROUTES.workspaceGitChanges, API_ROUTES.workspaceGitCommits]) {
+      await expectError(get(daemon, route(id), { taskId: first.taskId }), 409, 'WORKTREE_CHANGED');
+      await expectError(get(daemon, route(id), { taskId: noCheckout.id }), 409, 'WORKTREE_CHANGED');
+      await expectError(get(daemon, route(id), { taskId: second.taskId, paneId: pane.id }), 400, 'INVALID_SCOPE');
+      await expectError(get(daemon, route(other.id), { taskId: second.taskId }), 404, 'TASK_NOT_FOUND');
+    }
+    daemon.store.updateTask(id, second.taskId, { archived: true });
+    await expectError(get(daemon, API_ROUTES.workspaceFileContent(id), { taskId: second.taskId, path: 'shared.txt' }), 409, 'WORKTREE_CHANGED');
+    expect((await read(daemon, id, { path: 'shared.txt' })).content).toBe('main\n');
+  });
+
   it('lists one directory at a time with stable directory-first ordering, dotfiles and metadata', async () => {
     const { daemon, workspace, repoPath } = await setup();
     for (const name of ['.git', 'Z-dir', 'a-dir', '.github']) mkdirSync(join(repoPath, name));

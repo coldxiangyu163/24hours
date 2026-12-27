@@ -98,6 +98,7 @@ import {
   type WorkspaceGitCommitsQuery,
   type WorkspaceGitCommitsResponse,
   type WorkspaceResponse,
+  type WorkspaceReadScope,
   type WorkspaceSnapshotResponse,
 } from '@24hours/shared';
 import { normalizeAdapters, type DetectedAdapter } from '../utils/format';
@@ -114,6 +115,10 @@ export class ApiClientError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function isTaskCheckoutError(error: unknown) {
+  return error instanceof ApiClientError && (error.code === 'WORKTREE_CHANGED' || error.code === 'TASK_NOT_FOUND');
 }
 
 export interface AdaptersCatalogResult {
@@ -425,103 +430,86 @@ export class DaemonApiClient {
     });
   }
 
+  private async readWorkspacePath<T extends WorkspaceReadScope & { workspaceId: string }>(
+    workspaceId: string,
+    route: string,
+    params: URLSearchParams,
+    { paneId, taskId, signal }: WorkspaceReadScope & { signal?: AbortSignal },
+  ): Promise<T> {
+    if (paneId !== undefined) params.set('paneId', paneId);
+    if (taskId !== undefined) params.set('taskId', taskId);
+    const response = await this.request<T>(route + (params.size ? `?${params}` : ''), { signal, cache: 'no-store' });
+    // An older daemon may ignore an unknown query and return the main checkout.
+    if (taskId !== undefined && (response?.taskId !== taskId || response.workspaceId !== workspaceId || response.paneId !== undefined)) {
+      throw new ApiClientError(409, 'WORKTREE_CHANGED', 'Cannot verify the selected task checkout.');
+    }
+    return response;
+  }
+
   listWorkspaceFiles(
     workspaceId: string,
-    { path, paneId, maxEntries, signal }: WorkspaceFilesQuery & { signal?: AbortSignal } = {},
+    opts: WorkspaceFilesQuery & { signal?: AbortSignal } = {},
   ): Promise<WorkspaceFilesResponse> {
     const params = new URLSearchParams();
-    if (path !== undefined) params.set('path', path);
-    if (paneId !== undefined) params.set('paneId', paneId);
-    if (maxEntries !== undefined) params.set('maxEntries', String(maxEntries));
-    const query = params.size > 0 ? `?${params}` : '';
-    return this.request<WorkspaceFilesResponse>(`${API_ROUTES.workspaceFiles(workspaceId)}${query}`, {
-      signal,
-      cache: 'no-store',
-    });
+    if (opts.path !== undefined) params.set('path', opts.path);
+    if (opts.maxEntries !== undefined) params.set('maxEntries', String(opts.maxEntries));
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceFiles(workspaceId), params, opts);
   }
 
   readWorkspaceFileContent(
     workspaceId: string,
-    { path, paneId, maxBytes, offsetBytes, signal }: WorkspaceFileContentQuery & { signal?: AbortSignal },
+    opts: WorkspaceFileContentQuery & { signal?: AbortSignal },
   ): Promise<WorkspaceFileContentResponse> {
-    const params = new URLSearchParams({ path });
-    if (paneId !== undefined) params.set('paneId', paneId);
-    if (maxBytes !== undefined) params.set('maxBytes', String(maxBytes));
-    if (typeof offsetBytes === 'number' && offsetBytes > 0) {
-      params.set('offsetBytes', String(offsetBytes));
-    }
-    return this.request<WorkspaceFileContentResponse>(`${API_ROUTES.workspaceFileContent(workspaceId)}?${params}`, {
-      signal,
-      cache: 'no-store',
-    });
+    const params = new URLSearchParams({ path: opts.path });
+    if (opts.maxBytes !== undefined) params.set('maxBytes', String(opts.maxBytes));
+    if (typeof opts.offsetBytes === 'number' && opts.offsetBytes > 0) params.set('offsetBytes', String(opts.offsetBytes));
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceFileContent(workspaceId), params, opts);
   }
 
   searchWorkspaceFiles(
     workspaceId: string,
-    { q, paneId, path, limit, signal }: WorkspaceFileSearchQuery & { signal?: AbortSignal },
+    opts: WorkspaceFileSearchQuery & { signal?: AbortSignal },
   ): Promise<WorkspaceFileSearchResponse> {
-    const params = new URLSearchParams({ q });
-    if (paneId !== undefined) params.set('paneId', paneId);
-    if (path !== undefined) params.set('path', path);
-    if (limit !== undefined) params.set('limit', String(limit));
-    return this.request<WorkspaceFileSearchResponse>(`${API_ROUTES.workspaceFilesSearch(workspaceId)}?${params}`, {
-      signal,
-      cache: 'no-store',
-    });
+    const params = new URLSearchParams({ q: opts.q });
+    if (opts.path !== undefined) params.set('path', opts.path);
+    if (opts.limit !== undefined) params.set('limit', String(opts.limit));
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceFilesSearch(workspaceId), params, opts);
   }
 
   getWorkspaceGitChanges(
     workspaceId: string,
-    opts?: { paneId?: string; file?: string; files?: string[]; previewId?: string; maxBytes?: number; maxLines?: number; signal?: AbortSignal },
+    opts: WorkspaceReadScope & { file?: string; files?: string[]; previewId?: string; maxBytes?: number; maxLines?: number; signal?: AbortSignal } = {},
   ): Promise<WorkspaceGitChangesResponse> {
     const params = new URLSearchParams();
-    if (opts?.paneId?.trim()) params.set('paneId', opts.paneId.trim());
-    if (opts?.file) params.set('file', opts.file);
-    for (const path of opts?.files ?? []) params.append('file', path);
-    if (opts?.previewId) params.set('previewId', opts.previewId);
-    if (typeof opts?.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
-    if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
-    const qs = params.toString();
-    const path = `${API_ROUTES.workspaceGitChanges(workspaceId)}${qs ? `?${qs}` : ''}`;
-    return this.request<WorkspaceGitChangesResponse>(path, {
-      signal: opts?.signal,
-      cache: 'no-store',
-    });
+    if (opts.file) params.set('file', opts.file);
+    for (const path of opts.files ?? []) params.append('file', path);
+    if (opts.previewId) params.set('previewId', opts.previewId);
+    if (typeof opts.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
+    if (typeof opts.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceGitChanges(workspaceId), params, opts);
   }
 
   getWorkspaceGitCommits(
     workspaceId: string,
-    opts?: WorkspaceGitCommitsQuery & { signal?: AbortSignal },
+    opts: WorkspaceGitCommitsQuery & { signal?: AbortSignal } = {},
   ): Promise<WorkspaceGitCommitsResponse> {
     const params = new URLSearchParams();
-    if (opts?.paneId) params.set('paneId', opts.paneId);
-    if (typeof opts?.limit === 'number') params.set('limit', String(opts.limit));
-    if (typeof opts?.skip === 'number') params.set('skip', String(opts.skip));
-    if (opts?.scope) params.set('scope', opts.scope);
-    const qs = params.toString();
-    const path = `${API_ROUTES.workspaceGitCommits(workspaceId)}${qs ? `?${qs}` : ''}`;
-    return this.request<WorkspaceGitCommitsResponse>(path, {
-      signal: opts?.signal,
-      cache: 'no-store',
-    });
+    if (typeof opts.limit === 'number') params.set('limit', String(opts.limit));
+    if (typeof opts.skip === 'number') params.set('skip', String(opts.skip));
+    if (opts.scope) params.set('scope', opts.scope);
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceGitCommits(workspaceId), params, opts);
   }
 
   getWorkspaceGitCommitDetail(
     workspaceId: string,
     sha: string,
-    opts?: WorkspaceGitCommitDetailQuery & { signal?: AbortSignal },
+    opts: WorkspaceGitCommitDetailQuery & { signal?: AbortSignal } = {},
   ): Promise<WorkspaceGitCommitDetailResponse> {
     const params = new URLSearchParams();
-    if (opts?.paneId) params.set('paneId', opts.paneId);
-    if (opts?.file) params.set('file', opts.file);
-    if (typeof opts?.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
-    if (typeof opts?.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
-    const qs = params.toString();
-    const path = `${API_ROUTES.workspaceGitCommitDetail(workspaceId, sha)}${qs ? `?${qs}` : ''}`;
-    return this.request<WorkspaceGitCommitDetailResponse>(path, {
-      signal: opts?.signal,
-      cache: 'no-store',
-    });
+    if (opts.file) params.set('file', opts.file);
+    if (typeof opts.maxBytes === 'number') params.set('maxBytes', String(opts.maxBytes));
+    if (typeof opts.maxLines === 'number') params.set('maxLines', String(opts.maxLines));
+    return this.readWorkspacePath(workspaceId, API_ROUTES.workspaceGitCommitDetail(workspaceId, sha), params, opts);
   }
 
   // --- Panes ---

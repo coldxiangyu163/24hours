@@ -535,7 +535,7 @@ export function TopBar({
 
       {/* Center / Main: Unified Role-Native Canvas Tab Strip (Terminal Tabs + Board Tab + Squad Menu) */}
       {activeWorkspace && (
-        <div className="order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem]">
+        <div className={`order-last flex w-full min-w-0 items-center gap-1 md:order-none md:w-auto md:flex-[1_1_8rem] ${activeDrawerEntry ? 'companion-pane-tabs' : ''}`}>
           <div
             ref={tabStripRef}
             data-testid="top-pane-pills"

@@ -493,9 +493,17 @@ export interface WorkspaceGitChangeFile {
   fileSizeBytes?: number;
 }
 
-export interface WorkspaceGitChangesResponse {
-  workspaceId: string;
+/**
+ * Omit both to read the workspace. A single ID selects a pane directory
+ * or a registered task checkout. The client never supplies a filesystem root.
+ */
+export interface WorkspaceReadScope {
   paneId?: string;
+  taskId?: string;
+}
+
+export interface WorkspaceGitChangesResponse extends WorkspaceReadScope {
+  workspaceId: string;
   cwd: string;
   branch: string;
   headSha: string;
@@ -513,8 +521,7 @@ export interface WorkspaceGitChangesResponse {
 export type WorkspaceGitCommitsScope = 'head' | 'default';
 export type WorkspaceGitCommitDiffUnavailableReason = 'missing_objects' | 'shallow_boundary';
 
-export interface WorkspaceGitCommitsQuery {
-  paneId?: string;
+export interface WorkspaceGitCommitsQuery extends WorkspaceReadScope {
   limit?: number;
   skip?: number;
   scope?: WorkspaceGitCommitsScope;
@@ -535,9 +542,8 @@ export interface WorkspaceGitCommitSummary {
   deletions?: number;
 }
 
-export interface WorkspaceGitCommitsResponse {
+export interface WorkspaceGitCommitsResponse extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   cwd: string;
   scope: WorkspaceGitCommitsScope;
   branch: string;
@@ -549,16 +555,14 @@ export interface WorkspaceGitCommitsResponse {
   generatedAt: string;
 }
 
-export interface WorkspaceGitCommitDetailQuery {
-  paneId?: string;
+export interface WorkspaceGitCommitDetailQuery extends WorkspaceReadScope {
   file?: string;
   maxBytes?: number;
   maxLines?: number;
 }
 
-export interface WorkspaceGitCommitDetailResponse {
+export interface WorkspaceGitCommitDetailResponse extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   cwd: string;
   commit: WorkspaceGitCommitSummary;
   files: WorkspaceGitChangeFile[];
@@ -571,9 +575,8 @@ export interface WorkspaceGitCommitDetailResponse {
   generatedAt: string;
 }
 
-export interface WorkspaceFilesQuery {
+export interface WorkspaceFilesQuery extends WorkspaceReadScope {
   path?: string;
-  paneId?: string;
   maxEntries?: number;
 }
 
@@ -589,9 +592,8 @@ export type WorkspaceFileEntry = {
   | { path?: never; nameBytes: string }
 );
 
-export interface WorkspaceFilesResponse {
+export interface WorkspaceFilesResponse extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   rootPath: string;
   path: string;
   entries: WorkspaceFileEntry[];
@@ -599,16 +601,14 @@ export interface WorkspaceFilesResponse {
   generatedAt: string;
 }
 
-export interface WorkspaceFileContentQuery {
+export interface WorkspaceFileContentQuery extends WorkspaceReadScope {
   path: string;
-  paneId?: string;
   maxBytes?: number;
   offsetBytes?: number;
 }
 
-export interface WorkspaceFileContentResponse {
+export interface WorkspaceFileContentResponse extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   rootPath: string;
   path: string;
   name: string;
@@ -623,9 +623,8 @@ export interface WorkspaceFileContentResponse {
   generatedAt: string;
 }
 
-export interface WorkspaceFileSearchQuery {
+export interface WorkspaceFileSearchQuery extends WorkspaceReadScope {
   q: string;
-  paneId?: string;
   path?: string;
   limit?: number;
 }
@@ -638,9 +637,8 @@ export interface WorkspaceFileSearchMatch {
 
 export type WorkspaceFileSearchSource = 'git' | 'walk';
 
-export interface WorkspaceFileSearchResponse {
+export interface WorkspaceFileSearchResponse extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   rootPath: string;
   query: string;
   matches: WorkspaceFileSearchMatch[];

@@ -21,6 +21,7 @@ import {
   type TaskDiffFile,
   type TaskDiffResponse,
   type WorkspaceConfig,
+  type WorkspaceReadScope,
   type WorkspaceGitChangeFile,
   type WorkspaceGitChangesResponse,
   type WorkspaceGitCommitDetailResponse,
@@ -76,24 +77,25 @@ export interface TaskDiffOptions {
   maxLines?: number;
 }
 
-export interface WorkingTreeChangesOptions extends TaskDiffOptions {
+function responseScope({ paneId, taskId }: WorkspaceReadScope): WorkspaceReadScope {
+  return taskId ? { taskId } : paneId ? { paneId } : {};
+}
+
+export interface WorkingTreeChangesOptions extends TaskDiffOptions, WorkspaceReadScope {
   cwd?: string;
-  paneId?: string;
   files?: string[];
   previewId?: string;
 }
 
-export interface WorkspaceGitCommitsOptions {
+export interface WorkspaceGitCommitsOptions extends WorkspaceReadScope {
   cwd?: string;
-  paneId?: string;
   limit?: number;
   skip?: number;
   scope?: WorkspaceGitCommitsScope;
 }
 
-export interface WorkspaceGitCommitDetailOptions extends TaskDiffOptions {
+export interface WorkspaceGitCommitDetailOptions extends TaskDiffOptions, WorkspaceReadScope {
   cwd?: string;
-  paneId?: string;
 }
 
 export interface GitQueryContext {
@@ -290,8 +292,13 @@ async function resolveGitTargetDir(
   ctx: GitQueryContext,
   workspace: WorkspaceConfig,
   cwd?: string,
+  strict = false,
 ): Promise<string> {
   const repoPath = resolve(workspace.repoPath);
+  if (strict) {
+    if (cwd && existsSync(cwd) && await isGitRepoReadOnly(ctx, cwd)) return resolve(cwd);
+    throw new DaemonHttpError(409, 'WORKTREE_CHANGED', 'The selected task checkout is unavailable.');
+  }
   let candidate = repoPath;
   if (cwd && cwd.trim().length > 0) {
     const resolvedCwd = resolve(cwd);
@@ -621,8 +628,10 @@ export async function getWorkingTreeChanges(
   workspace: WorkspaceConfig,
   opts: WorkingTreeChangesOptions = {},
 ): Promise<WorkspaceGitChangesResponse> {
-  const targetDir =
-    opts.cwd && existsSync(opts.cwd) ? resolve(opts.cwd) : resolve(workspace.repoPath);
+  if (opts.taskId && (!opts.cwd || !existsSync(opts.cwd))) {
+    throw new DaemonHttpError(409, 'WORKTREE_CHANGED', 'The selected task checkout is unavailable.');
+  }
+  const targetDir = opts.cwd && (opts.taskId || existsSync(opts.cwd)) ? resolve(opts.cwd) : resolve(workspace.repoPath);
 
   const paths = opts.files ?? (opts.file ? [opts.file] : []);
   if (paths.length > 12) throw new DaemonHttpError(400, 'INVALID_FILE_PATH', 'Too many file paths');
@@ -639,7 +648,7 @@ export async function getWorkingTreeChanges(
   if (allEntries.length === 0) {
     return {
       workspaceId: workspace.id,
-      ...(opts.paneId ? { paneId: opts.paneId } : {}),
+      ...responseScope(opts),
       cwd: targetDir,
       branch,
       headSha,
@@ -817,7 +826,7 @@ export async function getWorkingTreeChanges(
 
   return {
     workspaceId: workspace.id,
-    ...(opts.paneId ? { paneId: opts.paneId } : {}),
+    ...responseScope(opts),
     cwd: targetDir,
     previewId: listing.id,
     ...(patchFailed ? { patchFailed: true } : {}),
@@ -855,7 +864,7 @@ export async function getWorkspaceCommits(
   const limit = Math.max(1, Math.min(MAX_GIT_COMMITS_LIMIT, Math.floor(rawLimit)));
   const skip = Math.max(0, Math.floor(opts.skip ?? 0));
 
-  const targetDir = await resolveGitTargetDir(ctx, workspace, opts.cwd);
+  const targetDir = await resolveGitTargetDir(ctx, workspace, opts.cwd, Boolean(opts.taskId));
   const generatedAt = new Date().toISOString();
 
   let branch = '';
@@ -896,7 +905,7 @@ export async function getWorkspaceCommits(
       } else {
         return {
           workspaceId: workspace.id,
-          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          ...responseScope(opts),
           cwd: targetDir,
           scope,
           branch: defaultBranch || symBranch || 'HEAD',
@@ -922,7 +931,7 @@ export async function getWorkspaceCommits(
     if (headRes.exitCode !== 0 || !FULL_GIT_OID.test(resolvedSha)) {
       return {
         workspaceId: workspace.id,
-        ...(opts.paneId ? { paneId: opts.paneId } : {}),
+        ...responseScope(opts),
         cwd: targetDir,
         scope,
         branch: symBranch || workspace.defaultBranch || 'HEAD',
@@ -1064,7 +1073,7 @@ export async function getWorkspaceCommits(
 
   return {
     workspaceId: workspace.id,
-    ...(opts.paneId ? { paneId: opts.paneId } : {}),
+    ...responseScope(opts),
     cwd: targetDir,
     scope,
     branch,
@@ -1095,7 +1104,7 @@ export async function getWorkspaceCommitDetail(
   const maxBytes = Math.max(1, Math.floor(opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES));
   const maxLines = Math.max(1, Math.floor(opts.maxLines ?? DEFAULT_DIFF_MAX_LINES));
 
-  const targetDir = await resolveGitTargetDir(ctx, workspace, opts.cwd);
+  const targetDir = await resolveGitTargetDir(ctx, workspace, opts.cwd, Boolean(opts.taskId));
   const gitRoot = await resolveGitWorktreeRoot(ctx, targetDir);
 
   const revRes = await ctx.gitRead(gitRoot, [
@@ -1202,7 +1211,7 @@ export async function getWorkspaceCommitDetail(
     if (parentCheck.exitCode !== 0) {
       return {
         workspaceId: workspace.id,
-        ...(opts.paneId ? { paneId: opts.paneId } : {}),
+        ...responseScope(opts),
         cwd: targetDir,
         commit: commitMeta,
         files: [],
@@ -1259,7 +1268,7 @@ export async function getWorkspaceCommitDetail(
       ) {
         return {
           workspaceId: workspace.id,
-          ...(opts.paneId ? { paneId: opts.paneId } : {}),
+          ...responseScope(opts),
           cwd: targetDir,
           commit: commitMeta,
           files: [],
@@ -1337,7 +1346,7 @@ export async function getWorkspaceCommitDetail(
   if (targetMeta.length === 0) {
     return {
       workspaceId: workspace.id,
-      ...(opts.paneId ? { paneId: opts.paneId } : {}),
+      ...responseScope(opts),
       cwd: targetDir,
       commit,
       files: [],
@@ -1396,7 +1405,7 @@ export async function getWorkspaceCommitDetail(
     ) {
       return {
         workspaceId: workspace.id,
-        ...(opts.paneId ? { paneId: opts.paneId } : {}),
+        ...responseScope(opts),
         cwd: targetDir,
         commit,
         files: targetMeta,
@@ -1489,7 +1498,7 @@ export async function getWorkspaceCommitDetail(
 
   return {
     workspaceId: workspace.id,
-    ...(opts.paneId ? { paneId: opts.paneId } : {}),
+    ...responseScope(opts),
     cwd: targetDir,
     commit,
     files,

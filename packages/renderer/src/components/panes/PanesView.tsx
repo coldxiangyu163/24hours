@@ -746,8 +746,10 @@ export function PanesView({ workspaceId: propWorkspaceId, isVisible = true }: Pa
       )}
       </div>
 
-      {/* 28px Context Status Bar + Focus-Synced On-Demand Command Dock */}
-      <QuickHandoffBar workspaceId={workspaceId} isViewVisible={isVisible} />
+      {/* A full-width reader covers the terminal and its status bar together. */}
+      {!(changesDrawerOpen && isDrawerOverlay) && (
+        <QuickHandoffBar workspaceId={workspaceId} isViewVisible={isVisible} />
+      )}
     </div>
   );
 }

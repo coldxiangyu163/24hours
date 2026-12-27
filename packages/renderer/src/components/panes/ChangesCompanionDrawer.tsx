@@ -13,20 +13,25 @@ import {
 } from 'react';
 import {
   FileDiff,
+  ChevronsDownUp,
+  ChevronsUpDown,
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
   Loader2,
+  Pin,
+  FolderGit2,
   RefreshCw,
   WrapText,
   X,
 } from 'lucide-react';
 import {
   isExternalPrTask,
+  type Task,
   type WorkspaceGitChangeFile,
   type WorkspaceGitChangesResponse,
 } from '@24hours/shared';
-import { apiClient } from '../../api/client';
+import { apiClient, isTaskCheckoutError } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useI18n } from '../../i18n';
 import {
@@ -122,6 +127,14 @@ const CHANGES_REVIEW_TABS = [
 
 const HEADER_ACTION_CLASS = 'focus-ring inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:min-h-[44px] max-lg:min-w-[44px]';
 
+function taskLabel(task: Task) {
+  return (task.seq !== undefined ? '#' + task.seq + ' ' : '') + task.title;
+}
+
+function hasCheckout(task: Task) {
+  return Boolean(task.worktreePath && task.branchName);
+}
+
 export interface ChangesCompanionDrawerProps {
   workspaceId?: string;
   isViewVisible?: boolean;
@@ -149,10 +162,42 @@ export function ChangesCompanionDrawer({
 
   const workspaceId = activeWorkspace?.id ?? '';
   const focusedConfig = activeWorkspace?.panes.find((pane) => pane.id === focusedPaneId);
-  const paneId = focusedConfig?.id;
-  const focusedRuntime = panes.find((pane) => pane.paneId === paneId && pane.workspaceId === workspaceId);
-  const contextPath = focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace?.repoPath || '';
-  const changesScope = useMemo(() => JSON.stringify([workspaceId, paneId, contextPath]), [workspaceId, paneId, contextPath]);
+  const openTasks = useMemo(() => {
+    const rank: Record<string, number> = { ready: 0, review: 1, active: 2, inbox: 3 };
+    return tasks
+      .filter((item) => !item.archived && !item.mergedSha && item.status !== 'done' && !isExternalPrTask(item))
+      .slice()
+      .sort((a, b) => {
+        const ra = rank[a.status] ?? 9;
+        const rb = rank[b.status] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+      });
+  }, [tasks]);
+
+  // An explicit choice follows the task across all companion tabs and
+  // terminal focus changes. Closing the drawer restores the default scope.
+  const [taskChoice, setTaskChoice] = useState<string | null>(null);
+  const chosenTask = openTasks.find(task => task.id === taskChoice);
+  const taskId = chosenTask?.id;
+  const missingCheckout = Boolean(chosenTask && !hasCheckout(chosenTask));
+  const paneId = taskId ? undefined : focusedConfig?.id;
+  const focusedRuntime = panes.find(pane => pane.paneId === focusedConfig?.id && pane.workspaceId === workspaceId);
+  const selectedTask = chosenTask ?? openTasks.find(task => task.id === focusedRuntime?.activeTaskId) ?? openTasks[0];
+  const contextPath = chosenTask ? chosenTask.worktreePath ?? ''
+    : focusedRuntime?.worktreePath || focusedRuntime?.cwd || focusedConfig?.cwd || activeWorkspace?.repoPath || '';
+  const changesScope = JSON.stringify([workspaceId, paneId, taskId, contextPath, chosenTask?.branchName]);
+  const directorySelect = useRef<HTMLSelectElement>(null);
+  const focusDirectory = useRef(false);
+  useLayoutEffect(() => {
+    if (focusDirectory.current) {
+      focusDirectory.current = false;
+      directorySelect.current?.focus({ preventScroll: true });
+    }
+  }, [changesScope]);
+  useEffect(() => {
+    if (taskChoice && !chosenTask) setTaskChoice(null);
+  }, [taskChoice, chosenTask]);
 
   const tabId = useId();
   const asideRef = useRef<HTMLElement>(null);
@@ -187,7 +232,6 @@ export function ChangesCompanionDrawer({
   const [loadingFiles, setLoadingFiles] = useState<Set<string>>(() => new Set());
   const [wrapLines, setWrapLines] = useState(false);
   const [pendingFileOpen, setPendingFileOpen] = useState<{ path: string; scope: string; seq: number } | null>(null);
-  const [taskChoice, setTaskChoice] = useState<{ taskId: string; paneId?: string } | null>(null);
   const [viewportWidth, setViewportWidth] = useState<number>(readViewportWidth);
   const [isOverlayViewport, setIsOverlayViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && (window.matchMedia?.(COMPANION_OVERLAY_QUERY).matches ?? false),
@@ -256,19 +300,6 @@ export function ChangesCompanionDrawer({
     };
   }, []);
 
-  const openTasks = useMemo(() => {
-    const rank: Record<string, number> = { ready: 0, review: 1, active: 2, inbox: 3 };
-    return tasks
-      .filter((item) => !item.archived && item.status !== 'done' && !isExternalPrTask(item))
-      .slice()
-      .sort((a, b) => {
-        const ra = rank[a.status] ?? 9;
-        const rb = rank[b.status] ?? 9;
-        if (ra !== rb) return ra - rb;
-        return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-      });
-  }, [tasks]);
-
   const fetchDetails = useCallback(async (files: WorkspaceGitChangeFile[], listing: WorkspaceGitChangesResponse, silent = false) => {
     if (!workspaceId || !files.length) return;
     const owners = fileDetailAbortsRef.current;
@@ -297,9 +328,13 @@ export function ChangesCompanionDrawer({
         let detail: WorkspaceGitChangesResponse | undefined;
         try {
           detail = await apiClient.getWorkspaceGitChanges(workspaceId, {
-            paneId, previewId: listing.previewId, signal: controller.signal,
+            paneId, taskId, previewId: listing.previewId, signal: controller.signal,
             ...(selected.length === 1 ? { file: selected[0] } : { files: selected }),
           });
+          if (detail.workspaceId !== workspaceId || detail.paneId !== paneId || detail.taskId !== taskId ||
+              detail.cwd !== listing.cwd || detail.branch !== listing.branch || (taskId && detail.headSha !== listing.headSha)) {
+            detail = undefined;
+          }
         } catch (err) {
           if (isAbortError(err) && controller.signal.aborted) continue;
         }
@@ -337,10 +372,10 @@ export function ChangesCompanionDrawer({
       }
     };
     await Promise.all([worker(), worker()]);
-  }, [paneId, t, workspaceId]);
+  }, [paneId, taskId, t, workspaceId]);
 
   const loadChanges = useCallback(async (opts: { silent?: boolean } = {}) => {
-    if (!workspaceId) return;
+    if (!workspaceId || missingCheckout) return;
     const silent = Boolean(opts.silent);
     if (silent && changesInFlightRef.current) {
       // Never abort or overwrite an active request on background WS events.
@@ -372,12 +407,15 @@ export function ChangesCompanionDrawer({
 
     try {
       const res = await apiClient.getWorkspaceGitChanges(workspaceId, {
-        paneId,
-        signal: controller.signal,
+        paneId, taskId, signal: controller.signal,
       });
       if (!isCurrent()) return;
+      if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.taskId !== taskId) {
+        setSnapshot({ scope: changesScope, error: t('panes.scope.unavailable') });
+        return;
+      }
       setSnapshot({ scope: changesScope, data: res });
-      if (silent) {
+      if (silent && (!taskId || (changesRef.current?.headSha === res.headSha && changesRef.current.branch === res.branch))) {
         const filesByPath = new Map(res.files.map((item) => [item.path, item]));
         const preservedExpanded: Record<string, boolean> = Object.create(null);
         for (const [filePath, isOpen] of Object.entries(expandedFilesRef.current)) {
@@ -411,6 +449,8 @@ export function ChangesCompanionDrawer({
         setFileTruncated(keepPending);
         void fetchDetails([...pathsToRefetch].map(path => filesByPath.get(path)!), res, true);
       } else {
+        abortAllFileDetails();
+        setLoadingFiles(new Set());
         setFileDetails({});
         setFileErrors({});
         setFileTruncated({});
@@ -423,7 +463,9 @@ export function ChangesCompanionDrawer({
       }
     } catch (err) {
       if (!isCurrent() || isAbortError(err)) return;
-      if (!silent || !changesRef.current) {
+      if (isTaskCheckoutError(err)) {
+        setSnapshot({ scope: changesScope, error: t('panes.scope.unavailable') });
+      } else if (!silent || !changesRef.current) {
         setSnapshot({ scope: changesScope, error: err instanceof Error && err.message ? err.message : t('panes.changes.loadError') });
       }
     } finally {
@@ -439,7 +481,7 @@ export function ChangesCompanionDrawer({
         }
       }
     }
-  }, [abortAllFileDetails, changesScope, clearAutoRefreshTimer, fetchDetails, paneId, t, workspaceId]);
+  }, [abortAllFileDetails, changesScope, clearAutoRefreshTimer, fetchDetails, missingCheckout, paneId, taskId, t, workspaceId]);
 
   const scheduleAutoRefresh = useCallback(() => {
     if (!mountedRef.current || activeTabRef.current !== 'changes' || !workspaceId) return;
@@ -464,6 +506,17 @@ export function ChangesCompanionDrawer({
     }, delay);
   }, [loadChanges, workspaceId]);
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
+
+  useLayoutEffect(() => {
+    setSnapshot(null);
+    setPendingFileOpen(null);
+    return () => {
+      changesAbortRef.current?.abort();
+      changesInFlightRef.current = false;
+      clearAutoRefreshTimer();
+      abortAllFileDetails();
+    };
+  }, [changesScope, clearAutoRefreshTimer, abortAllFileDetails]);
 
   useEffect(() => {
     if (isViewVisible && activeTab === 'changes') {
@@ -534,17 +587,46 @@ export function ChangesCompanionDrawer({
 
   if (!activeWorkspace) return null;
 
-  const chosenTaskId = taskChoice?.paneId === paneId ? taskChoice?.taskId : undefined;
-  const selectedTask = openTasks.find((task) => task.id === chosenTaskId)
-    ?? openTasks.find((task) => task.id === focusedRuntime?.activeTaskId)
-    ?? openTasks[0];
+  const checkoutOptions = openTasks.filter(task => hasCheckout(task) || task.id === taskId);
+  const followLabel = focusedConfig ? t('panes.scope.pane', { name: focusedConfig.name }) : t('panes.scope.workspace');
+  const scopeControl = checkoutOptions.length ? (
+    <label className="flex min-w-0 flex-1 items-center gap-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
+      {taskId ? <Pin className="size-3.5 shrink-0 text-[var(--accent-fg)]" aria-hidden /> :
+        <FolderGit2 className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden />}
+      <select ref={directorySelect} data-testid="companion-directory" aria-label={t('panes.scope.label')}
+        title={contextPath || t('panes.scope.unbound')} value={taskId ?? ''}
+        onChange={event => {
+          focusDirectory.current = true;
+          setTaskChoice(event.target.value || null);
+        }}
+        className="focus-ring min-h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[var(--text-primary)] max-lg:min-h-[44px]">
+        <option value="">{followLabel}</option>
+        <optgroup label={t('panes.scope.worktrees')}>
+          {checkoutOptions.map(item => (
+            <option key={item.id} value={item.id}>
+              {taskLabel(item)} · {hasCheckout(item) ? item.branchName : t('panes.scope.unbound')}
+            </option>
+          ))}
+        </optgroup>
+      </select>
+    </label>
+  ) : undefined;
+  const noCheckout = missingCheckout && chosenTask ? (
+    <div data-testid="companion-no-checkout" className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto px-5 py-5 text-center text-xs">
+      <FolderGit2 className="size-5 shrink-0 text-[var(--text-muted)]" aria-hidden />
+      <p className="max-w-full font-medium [overflow-wrap:anywhere]">{taskLabel(chosenTask)}</p>
+      <p className="text-[var(--text-muted)]">{t('panes.scope.unbound')}</p>
+      <button type="button" className="focus-ring min-h-8 rounded-md border border-[var(--border-default)] px-3 hover:bg-[var(--bg-hover)] max-lg:min-h-[44px]"
+        onClick={() => { focusDirectory.current = true; setTaskChoice(null); }}>{followLabel}</button>
+    </div>
+  ) : null;
   const hasReadyTask = openTasks.some(isCandidateReady);
   const panelProps = {
     id: `${tabId}-${activeTab}-panel`,
     role: 'tabpanel',
     'aria-labelledby': `${tabId}-${activeTab}`,
     tabIndex: 0,
-    className: 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+    className: 'companion-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
   };
 
   const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -697,7 +779,7 @@ export function ChangesCompanionDrawer({
       aria-label={isFilesMode ? t('panes.files.drawerAriaLabel') : t('panes.changes.ariaLabel')}
       onKeyDown={handleAsideKeyDown}
       style={isOverlayViewport ? undefined : { width: `${effectiveDrawerWidth}px` }}
-      className="absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
+      className="companion-viewport absolute inset-0 z-[var(--z-drawer-bottom)] flex min-w-0 flex-col overflow-x-hidden overflow-y-auto bg-[var(--bg-surface)] xl:relative xl:inset-auto xl:z-auto xl:h-full xl:shrink-0 xl:border-l xl:border-[var(--border-subtle)]"
     >
       {!isOverlayViewport && (
         <div
@@ -719,38 +801,52 @@ export function ChangesCompanionDrawer({
         />
       )}
 
-      {isFilesMode ? (
+      {isFilesMode && noCheckout ? (
+        <>
+          <header className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-1">
+            {scopeControl}
+            <button type="button" data-testid="changes-close-btn" aria-label={t('panes.files.closeTitle')}
+              onClick={() => setChangesDrawerOpen(false)} className={HEADER_ACTION_CLASS}>
+              <X className="size-3.5" />
+            </button>
+          </header>
+          {noCheckout}
+        </>
+      ) : isFilesMode ? (
         <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>
-        <WorkspaceFilesPanel
-          workspaceId={workspaceId}
-          paneId={paneId}
-          paneName={focusedConfig?.name}
-          contextPath={contextPath}
-          initialFileOpen={
-            pendingFileOpen && pendingFileOpen.scope === changesScope
-              ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
-              : null
-          }
-          onInitialFileOpenConsumed={(seq) => {
-            setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
-          }}
-          onCloseDrawer={() => setChangesDrawerOpen(false)}
-          headerHeightRem={PANE_HEADER_HEIGHT_REM}
-          focusFilterOnOpen={isOverlayViewport && isViewVisible && !pendingFileOpen}
-        />
+          <WorkspaceFilesPanel
+            key={changesScope}
+            workspaceId={workspaceId}
+            paneId={paneId}
+            taskId={taskId}
+            scopeControl={scopeControl}
+            paneName={taskId ? undefined : focusedConfig?.name}
+            contextPath={contextPath}
+            initialFileOpen={
+              pendingFileOpen && pendingFileOpen.scope === changesScope
+                ? { path: pendingFileOpen.path, seq: pendingFileOpen.seq }
+                : null
+            }
+            onInitialFileOpenConsumed={(seq) => {
+              setPendingFileOpen((prev) => (prev?.seq === seq ? null : prev));
+            }}
+            onCloseDrawer={() => setChangesDrawerOpen(false)}
+            headerHeightRem={PANE_HEADER_HEIGHT_REM}
+            focusFilterOnOpen={isOverlayViewport && isViewVisible && !pendingFileOpen}
+          />
         </Suspense>
       ) : (
         <>
           <header
             data-testid="changes-drawer-header"
             style={{ minHeight: `${PANE_HEADER_HEIGHT_REM}rem` }}
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 max-lg:py-1 max-sm:px-2"
+            className="companion-header flex shrink-0 flex-wrap items-center justify-between gap-x-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 max-lg:py-1 max-sm:px-2"
           >
             <div
               ref={tabListRef}
               role="tablist"
               aria-label={t('panes.changes.ariaLabel')}
-              className="flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
+              className="companion-tabs flex min-w-0 flex-wrap items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-app)]/80 p-0.5"
             >
               {CHANGES_REVIEW_TABS.map(({ id, testId, label, icon: Icon }, index) => (
                 <button
@@ -758,6 +854,8 @@ export function ChangesCompanionDrawer({
                   id={`${tabId}-${id}`}
                   type="button"
                   role="tab"
+                  title={t(label)}
+                  aria-label={t(label)}
                   data-testid={testId}
                   aria-controls={`${tabId}-${id}-panel`}
                   aria-selected={activeTab === id}
@@ -774,7 +872,7 @@ export function ChangesCompanionDrawer({
                     aria-hidden="true"
                     className={`size-3 shrink-0 ${activeTab === id ? 'text-[var(--accent-fg)]' : ''}`}
                   />
-                  <span>{t(label)}</span>
+                  <span className="companion-tab-name">{t(label)}</span>
                   {id === 'changes' && changes && changes.files.length > 0 && (
                     <span
                       aria-hidden="true"
@@ -789,6 +887,12 @@ export function ChangesCompanionDrawer({
                 </button>
               ))}
             </div>
+
+            {activeTab !== 'gate' && scopeControl && (
+              <div className="companion-source order-last flex min-w-0 basis-full items-center pb-1 pt-0.5 max-lg:pb-0">
+                {scopeControl}
+              </div>
+            )}
 
             <div className="flex min-w-[3.125rem] shrink-0 items-center justify-end gap-0.5 max-lg:min-w-[calc(88px+0.125rem)]">
               {activeTab === 'changes' && (
@@ -820,7 +924,9 @@ export function ChangesCompanionDrawer({
           {CHANGES_REVIEW_TABS.map(({ id }) => id !== activeTab && (
             <div key={id} id={`${tabId}-${id}-panel`} role="tabpanel" aria-labelledby={`${tabId}-${id}`} hidden />
           ))}
-          {activeTab === 'changes' ? (
+          {noCheckout && activeTab !== 'gate' ? (
+            <div {...panelProps}>{noCheckout}</div>
+          ) : activeTab === 'changes' ? (
             <div {...panelProps}>
               {/* Context strip: branch + SHA + focused pane scope + totals */}
               <div data-testid="changes-diff-context" className={COMPANION_SUBHEADER_STRIP_CLASS}>
@@ -828,7 +934,7 @@ export function ChangesCompanionDrawer({
                   {changes && (
                     <>
                       <GitBranch className="h-3 w-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-                      <span className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
+                      <span title={changes.branch} className="font-mono-code min-w-0 truncate font-medium text-[var(--text-primary)]">{changes.branch}</span>
                       {changes.headSha && (
                         <span className="font-mono-code tabular-nums hidden shrink-0 text-[0.625rem] text-[var(--text-faint)] @[10rem]:inline">
                           {shortSha(changes.headSha)}
@@ -836,7 +942,7 @@ export function ChangesCompanionDrawer({
                       )}
                     </>
                   )}
-                  {focusedConfig && (
+                  {!scopeControl && focusedConfig && (
                     <span className="hidden min-w-0 truncate text-[0.6875rem] text-[var(--text-muted)] @[8rem]:inline">
                       {changes && '· '}{focusedConfig.name}
                     </span>
@@ -859,6 +965,7 @@ export function ChangesCompanionDrawer({
                       type="button"
                       data-testid="changes-wrap-toggle"
                       aria-pressed={wrapLines}
+                      aria-label={t('panes.changes.wrapLines')}
                       title={t('panes.changes.wrapLinesTitle')}
                       onClick={() => setWrapLines((v) => !v)}
                       className={`focus-ring inline-flex h-5 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium transition-colors motion-reduce:transition-none max-lg:h-auto max-lg:min-h-[44px] ${
@@ -868,17 +975,19 @@ export function ChangesCompanionDrawer({
                       }`}
                     >
                       <WrapText className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{t('panes.changes.wrapLines')}</span>
+                      <span className="companion-action-name">{t('panes.changes.wrapLines')}</span>
                     </button>
                     <button
                       type="button"
                       data-testid="changes-expand-all-toggle"
+                      title={t(allChangesExpanded ? 'panes.changes.collapseAll' : 'panes.changes.expandAll')}
+                      aria-label={t(allChangesExpanded ? 'panes.changes.collapseAll' : 'panes.changes.expandAll')}
                       onClick={handleToggleAllChangesFiles}
                       className="focus-ring inline-flex h-5 cursor-pointer items-center whitespace-nowrap rounded px-1.5 text-[0.625rem] font-medium text-[var(--text-muted)] transition-colors motion-reduce:transition-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] max-lg:h-auto max-lg:min-h-[44px]"
                     >
-                      {allChangesExpanded
-                        ? t('panes.changes.collapseAll')
-                        : t('panes.changes.expandAll')}
+                      {allChangesExpanded ? <ChevronsDownUp className="companion-fold-icon hidden size-3.5" /> :
+                        <ChevronsUpDown className="companion-fold-icon hidden size-3.5" />}
+                      <span className="companion-action-name">{t(allChangesExpanded ? 'panes.changes.collapseAll' : 'panes.changes.expandAll')}</span>
                     </button>
                   </div>
                 )}
@@ -953,10 +1062,12 @@ export function ChangesCompanionDrawer({
           ) : activeTab === 'commits' ? (
             <div {...panelProps}>
               <WorkspaceCommitsPanel
+                key={changesScope}
                 workspaceId={workspaceId}
+                taskId={taskId}
                 defaultBranch={activeWorkspace.defaultBranch}
                 paneId={paneId}
-                paneName={focusedConfig?.name}
+                paneName={scopeControl ? undefined : focusedConfig?.name}
                 contextPath={contextPath}
                 isViewVisible={isViewVisible}
               />
@@ -976,16 +1087,24 @@ export function ChangesCompanionDrawer({
                       id={isViewVisible ? 'companion-gate-task-select' : undefined}
                       data-testid="companion-gate-task-select"
                       value={selectedTask.id}
-                      onChange={(event) => setTaskChoice({ paneId, taskId: event.target.value })}
+                      onChange={(event) => setTaskChoice(event.target.value)}
                       className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[0.6875rem] text-[var(--text-primary)] focus:border-[var(--accent-fg)] focus:outline-none max-lg:h-[44px]"
                     >
                       {openTasks.map((item) => (
                         <option key={item.id} value={item.id}>
-                          {typeof item.seq === 'number' ? `#${item.seq} ` : ''}
-                          {item.title}
+                          {taskLabel(item)}
                         </option>
                       ))}
                     </select>
+                    {(taskId || hasCheckout(selectedTask)) && (
+                      <button type="button" data-testid="companion-pin-task"
+                        title={t(taskId ? 'panes.scope.unpin' : 'panes.scope.pin')}
+                        aria-label={t(taskId ? 'panes.scope.unpin' : 'panes.scope.pin')}
+                        aria-pressed={Boolean(taskId)} onClick={() => setTaskChoice(taskId ? null : selectedTask.id)}
+                        className={`focus-ring inline-grid size-6 shrink-0 place-items-center rounded hover:bg-[var(--bg-hover)] max-lg:size-[44px] ${taskId ? 'text-[var(--accent-fg)]' : 'text-[var(--text-muted)]'}`}>
+                        <Pin className={`size-3.5 ${taskId ? 'fill-current' : ''}`} />
+                      </button>
+                    )}
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                     <Suspense fallback={<p role="status" className="p-3 text-xs">{t('common.loading')}</p>}>

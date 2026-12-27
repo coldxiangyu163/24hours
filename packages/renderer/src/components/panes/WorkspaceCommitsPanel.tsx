@@ -17,7 +17,7 @@ import {
   type WorkspaceGitCommitsScope,
   type WorkspaceGitCommitSummary,
 } from '@24hours/shared';
-import { ApiClientError, apiClient } from '../../api/client';
+import { ApiClientError, apiClient, isTaskCheckoutError } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useI18n, type Locale } from '../../i18n';
 import { formatRelativeTime, shortSha } from '../../utils/format';
@@ -40,6 +40,7 @@ export interface WorkspaceCommitsPanelProps {
   workspaceId: string;
   defaultBranch: string;
   paneId?: string;
+  taskId?: string;
   paneName?: string;
   contextPath: string;
   isViewVisible?: boolean;
@@ -88,6 +89,7 @@ function WorkspaceCommitsScope({
   workspaceId,
   defaultBranch,
   paneId,
+  taskId,
   paneName,
   isViewVisible = true,
 }: WorkspaceCommitsPanelProps) {
@@ -227,14 +229,14 @@ function WorkspaceCommitsScope({
 
       try {
         const res = await apiClient.getWorkspaceGitCommits(workspaceId, {
-          paneId,
+          paneId, taskId,
           limit: DEFAULT_GIT_COMMITS_LIMIT,
           skip,
           scope: targetScope,
           signal: controller.signal,
         });
         if (!isCurrent()) return;
-        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.scope !== targetScope) {
+        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.taskId !== taskId || res.scope !== targetScope) {
           if (append) setLoadMoreError(t('panes.commits.loadMoreError'));
           else if (!silent || commitsRef.current.length === 0) setListError(t('panes.commits.loadError'));
           return;
@@ -276,6 +278,12 @@ function WorkspaceCommitsScope({
         );
       } catch (err) {
         if (!isCurrent() || isAbortError(err)) return;
+        if (isTaskCheckoutError(err)) {
+          setCommits([]);
+          setCommitsMeta(null);
+          setListError(t('panes.scope.unavailable'));
+          return;
+        }
         const msg = err instanceof ApiClientError && err.message
           ? err.message
           : append
@@ -297,7 +305,7 @@ function WorkspaceCommitsScope({
         }
       }
     },
-    [abortList, clearAutoRefreshTimer, paneId, t, workspaceId],
+    [abortList, clearAutoRefreshTimer, paneId, taskId, t, workspaceId],
   );
 
   const scheduleAutoRefresh = useCallback(() => {
@@ -324,7 +332,7 @@ function WorkspaceCommitsScope({
   }, [loadCommits, workspaceId]);
   scheduleAutoRefreshRef.current = scheduleAutoRefresh;
 
-  const loadKey = `${workspaceId}:${paneId ?? ''}:${scope}`;
+  const loadKey = `${workspaceId}:${paneId ?? ''}:${taskId ?? ''}:${scope}`;
 
   useEffect(() => {
     if (!isViewVisible) {
@@ -396,11 +404,11 @@ function WorkspaceCommitsScope({
 
       try {
         const res = await apiClient.getWorkspaceGitCommitDetail(workspaceId, commit.sha, {
-          paneId,
+          paneId, taskId,
           signal: controller.signal,
         });
         if (!isCurrent()) return;
-        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.commit.sha !== commit.sha) {
+        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.taskId !== taskId || res.commit.sha !== commit.sha) {
           setDetailError(t('panes.commits.detailError'));
           return;
         }
@@ -417,7 +425,9 @@ function WorkspaceCommitsScope({
         }
       } catch (err) {
         if (!isCurrent() || isAbortError(err)) return;
-        if (err instanceof ApiClientError && err.status === 404) {
+        if (isTaskCheckoutError(err)) {
+          setDetailError(t('panes.scope.unavailable'));
+        } else if (err instanceof ApiClientError && err.status === 404) {
           setDetailError(t('panes.commits.notFound'));
         } else {
           setDetailError(
@@ -431,7 +441,7 @@ function WorkspaceCommitsScope({
         }
       }
     },
-    [abortDetail, paneId, t, workspaceId],
+    [abortDetail, paneId, taskId, t, workspaceId],
   );
 
   const closeDetail = useCallback(() => {
@@ -492,12 +502,12 @@ function WorkspaceCommitsScope({
 
       try {
         const res = await apiClient.getWorkspaceGitCommitDetail(workspaceId, commitSha, {
-          paneId,
+          paneId, taskId,
           file: filePath,
           signal: controller.signal,
         });
         if (!isCurrent()) return;
-        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.commit.sha !== commitSha) {
+        if (res.workspaceId !== workspaceId || res.paneId !== paneId || res.taskId !== taskId || res.commit.sha !== commitSha) {
           setFileErrors((prev) => ({ ...prev, [filePath]: t('panes.commits.fileLoadError') }));
           return;
         }
@@ -534,7 +544,7 @@ function WorkspaceCommitsScope({
         }
       }
     },
-    [paneId, t, workspaceId],
+    [paneId, taskId, t, workspaceId],
   );
 
   const handleToggleFile = useCallback(
@@ -632,7 +642,7 @@ function WorkspaceCommitsScope({
   const displayHeadSha = listLoading ? '' : (commitsMeta?.headSha ?? '');
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
+    <div className="companion-history flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs" data-detail={Boolean(selectedCommit)}>
       {/* Context strip: branch + HEAD SHA + focused pane + head/default scope + refresh */}
       <div
         data-testid="workspace-commits-context"
@@ -1211,6 +1221,6 @@ function WorkspaceCommitsScope({
 }
 
 export function WorkspaceCommitsPanel(props: WorkspaceCommitsPanelProps) {
-  const { workspaceId, paneId, contextPath } = props;
-  return <WorkspaceCommitsScope key={JSON.stringify([workspaceId, paneId, contextPath])} {...props} />;
+  const { workspaceId, paneId, taskId, contextPath } = props;
+  return <WorkspaceCommitsScope key={JSON.stringify([workspaceId, paneId, taskId, contextPath])} {...props} />;
 }

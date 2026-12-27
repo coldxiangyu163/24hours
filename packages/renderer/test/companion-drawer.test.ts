@@ -397,6 +397,14 @@ describe('terminal companion drawer', () => {
     expect(list.mock.lastCall?.[1]?.path).toBe('');
   });
 
+  it('does not render a different pane’s response under the focused checkout', async () => {
+    vi.mocked(apiClient.getWorkspaceGitChanges).mockResolvedValueOnce({ ...worktreeChanges, paneId: 'other-pane' });
+    await renderApp();
+    await click(changesToggle);
+    expect(item(drawer).textContent).toContain('could not be verified');
+    expect(host.textContent).not.toContain('line from the old worktree');
+  });
+
   it('hides old diffs while the same pane changes worktree and ignores its pending response after the pane disappears', async () => {
     const pending = Promise.withResolvers<WorkspaceGitChangesResponse>();
     const request = vi.mocked(apiClient.getWorkspaceGitChanges)
@@ -443,6 +451,56 @@ describe('terminal companion drawer', () => {
     expect(request.mock.lastCall?.[1]).toMatchObject({ file: 'feature.txt', paneId: config.id });
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('keeps an explicit gate checkout across tabs and rejects late pane data on %s', async platform => {
+    vi.stubGlobal('twentyFourHours', { platform });
+    const first: Task = {
+      id: 'first', seq: 1, workspaceId: workspaceA.id, title: 'Same title', description: '', status: 'inbox',
+      priority: 'medium', source: 'manual', labels: [], archived: false, reviewRound: 0, maxReviewRounds: 2,
+      createdAt: timestamp, updatedAt: timestamp, worktreePath: runtime.worktreePath!, branchName: 'feature/old',
+    };
+    const chosen = { ...first, id: 'second', seq: 2, branchName: 'feature/new',
+      worktreePath: platform === 'win32' ? 'C:\\work\\two' : '/repo/two' };
+    const pending = Promise.withResolvers<WorkspaceGitChangesResponse>();
+    const read = vi.mocked(apiClient.getWorkspaceGitChanges).mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...worktreeChanges, taskId: chosen.id, paneId: undefined, branch: chosen.branchName,
+        cwd: chosen.worktreePath, clean: true, files: [] });
+    const list = mockFilesList().mockResolvedValueOnce({ workspaceId: workspaceA.id, taskId: chosen.id,
+      rootPath: chosen.worktreePath, path: '', entries: [], truncated: false, generatedAt: timestamp });
+    const select = async (id: string, value: string) => {
+      const element = item<HTMLSelectElement>(id);
+      await act(() => {
+        element.value = value;
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+    await renderApp();
+    await act(() => useAppStore.setState({ panes: [{ ...runtime, activeTaskId: first.id }], tasks: [first, chosen] }));
+    await click(changesToggle);
+    const signal = read.mock.lastCall?.[1]?.signal;
+    await click(gateTab);
+    await select('companion-gate-task-select', chosen.id);
+    expect(signal?.aborted).toBe(true);
+    expect(item('companion-pin-task').getAttribute('aria-pressed')).toBe('true');
+    await click(changesTab);
+    expect(read.mock.lastCall?.[1]).toMatchObject({ taskId: chosen.id, paneId: undefined });
+    await act(async () => pending.resolve(worktreeChanges));
+    expect(item('changes-diff-context').textContent).toContain(chosen.branchName);
+    expect(item(drawer).textContent).not.toContain('line from the old worktree');
+    expect(item<HTMLSelectElement>('companion-directory').value).toBe(chosen.id);
+    await click(commitsTab);
+    expect(vi.mocked(apiClient.getWorkspaceGitCommits).mock.lastCall?.[1]).toMatchObject({ taskId: chosen.id, paneId: undefined });
+    await click(filesToggle);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(list.mock.lastCall?.[1]).toMatchObject({ taskId: chosen.id, paneId: undefined });
+    expect(item('companion-directory').title).toBe(chosen.worktreePath);
+    await select('companion-directory', '');
+    expect(document.activeElement).toBe(item('companion-directory'));
+    expect(list.mock.lastCall?.[1]).toMatchObject({ paneId: config.id, taskId: undefined });
+    await click(changesToggle);
+    await click(gateTab);
+    expect(item<HTMLSelectElement>('companion-gate-task-select').value).toBe(first.id);
+  });
+
   it('keeps the chosen gate task across board updates and falls back to an open task when it is archived', async () => {
     const focused: Task = {
       id: 'focus-task', workspaceId: workspaceA.id, title: 'Pane task', description: '', status: 'inbox',
@@ -463,11 +521,16 @@ describe('terminal companion drawer', () => {
     });
     await act(() => useAppStore.setState({ tasks: [focused, chosen, { ...remaining, title: 'Updated elsewhere' }] }));
     expect(select.value).toBe(chosen.id);
+    vi.mocked(apiClient.getWorkspaceGitChanges).mockClear();
+    await click(changesTab);
+    expect(item('companion-no-checkout').textContent).toContain('No task worktree yet');
+    expect(apiClient.getWorkspaceGitChanges).not.toHaveBeenCalled();
+    await click(gateTab);
 
     await act(() => useAppStore.setState({ tasks: [
       { ...focused, status: 'done', mergedSha: 'deadbee' }, { ...chosen, archived: true }, remaining,
     ] }));
-    expect(select.value).toBe(remaining.id);
+    expect(item<HTMLSelectElement>('companion-gate-task-select').value).toBe(remaining.id);
     expect(item('merge-gate-inbox-guidance')).toBeTruthy();
     expect(host.querySelector('[data-testid="merge-gate-merged-banner"]')).toBeNull();
   });

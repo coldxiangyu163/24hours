@@ -1013,3 +1013,117 @@ body,
     display: flex;
   }
 }
+
+/* Keep a usable reading area at large UI scales and in landscape windows.
+   The terminal remains mounted behind the overlay. */
+@media (width < 48rem) and (height < 36rem) {
+  .companion-pane-tabs {
+    display: none;
+  }
+}
+
+.companion-viewport {
+  container: companion / size;
+}
+
+/* Let the toolbar scroll out of the way if the window is extremely short. */
+@container companion (height < 20rem) {
+  .companion-panel {
+    min-height: 164px;
+  }
+
+  .companion-history[data-detail='true'] > :first-child {
+    display: none;
+  }
+}
+
+@container companion (width < 21rem) {
+  .companion-tabs [role='tab'] {
+    justify-content: center;
+    min-width: 44px;
+    padding-inline: 0.375rem;
+  }
+
+  .companion-tabs [role='tab'] > [aria-hidden='true']:not(svg),
+  .companion-action-name {
+    display: none;
+  }
+
+  .companion-fold-icon {
+    display: inline;
+  }
+}
+
+@container companion (height < 17rem) and (width >= 420px) {
+  .companion-header {
+    flex-wrap: nowrap;
+  }
+
+  .companion-source {
+    order: initial;
+    flex: 1;
+    padding-block: 0;
+  }
+}
+
+@container companion (width < 18rem) or ((height < 17rem) and (width >= 420px)) {
+  .companion-tabs [role='tab'] {
+    min-width: 44px;
+    justify-content: center;
+    padding-inline: 0.25rem;
+  }
+
+  .companion-tabs [role='tab'] > [aria-hidden='true']:not(svg),
+  .companion-tabs .companion-tab-name {
+    display: none;
+  }
+  .companion-tabs [role='tab'] > svg {
+    width: 1rem;
+    height: 1rem;
+  }
+}
+
+.companion-file-path[data-from-search='true'] {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.companion-file-path[data-from-search='true'] nav {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.companion-file-toggle {
+  display: none;
+}
+
+@container companion (height < 25rem) or (width < 17rem) {
+  .companion-file-path[data-from-search='true'] nav {
+    order: initial;
+    flex-basis: 0;
+  }
+
+  .companion-search-back,
+  .companion-file-header[data-expanded='false'] :is(.companion-file-tools, .companion-file-ancestors) {
+    display: none;
+  }
+
+  .companion-file-header[data-expanded='true'] {
+    max-height: 75%;
+  }
+
+  .companion-file-toggle {
+    display: inline-flex;
+    width: auto;
+    gap: 0.25rem;
+  }
+
+  .companion-file-path button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .companion-file-path {
+    padding-block: 0.125rem;
+  }
+}

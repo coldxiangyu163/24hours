@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Link2, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import type {
   WorkspaceFileContentResponse,
   WorkspaceFileEntry,
   WorkspaceFileSearchResponse,
   WorkspaceFilesResponse,
 } from '@24hours/shared';
-import { ApiClientError, apiClient } from '../../api/client';
+import { ApiClientError, apiClient, isTaskCheckoutError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { formatAttachmentSize } from '../../utils/nativeAttachments';
 import { getWorkspaceFilePreviewKind } from '../../utils/workspaceFilePreview';
@@ -29,12 +29,14 @@ const HEADER_ACTION = `inline-flex size-6 shrink-0 cursor-pointer items-center j
 interface WorkspaceFilesPanelProps {
   workspaceId: string;
   paneId?: string;
+  taskId?: string;
   paneName?: string;
   contextPath: string;
   initialFileOpen?: { path: string; seq: number } | null;
   onInitialFileOpenConsumed?: (seq: number) => void;
   onCloseDrawer?: () => void;
   headerHeightRem?: number;
+  scopeControl?: ReactNode;
   focusFilterOnOpen?: boolean;
 }
 
@@ -72,6 +74,7 @@ function getContinuationPlan(windowStartBytes: number, loadedBytes: number, size
 }
 
 function errorMessage(error: unknown, fallback: TranslationKey): TranslationKey {
+  if (isTaskCheckoutError(error)) return 'panes.scope.unavailable';
   if (error instanceof ApiClientError) {
     if (error.status === 403) return 'panes.files.forbidden';
     if (error.status === 404) return 'panes.files.notFound';
@@ -170,6 +173,9 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
 }) {
   const { locale, t } = useI18n();
   const [wrapped, setWrapped] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  useEffect(() => setToolsOpen(false), [file.path]);
+  const toolsId = useId();
   const previewKind = getWorkspaceFilePreviewKind(file.path);
   const [showPreview, setShowPreview] = useState(previewKind !== undefined);
   const previewing = showPreview && previewKind !== undefined;
@@ -201,49 +207,15 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
 
   return (
     <section data-testid="workspace-file-viewer" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-subtle)] px-2.5 py-1.5">
-        {openedFromSearch && (
-          <div className="flex items-center justify-between gap-2">
-            <button
-              ref={backRef}
-              type="button"
-              data-testid="workspace-file-back"
-              aria-label={backLabel}
-              title={backLabel}
-              onClick={onBack}
-              className={`${ACTION} gap-1 border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[0.6875rem]`}
-            >
-              <ArrowLeft className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{backLabel}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="workspace-file-refresh"
-              aria-label={refreshLabel}
-              title={refreshLabel}
-              onClick={retry}
-              className={ICON_ACTION}
-            >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-        <div className="flex items-start gap-1">
-          {!openedFromSearch && (
-            <button
-              ref={backRef}
-              type="button"
-              data-testid="workspace-file-back"
-              aria-label={backLabel}
-              title={backLabel}
-              onClick={onBack}
-              className={ICON_ACTION}
-            >
-              <ArrowLeft className="size-3.5" aria-hidden="true" />
-            </button>
-          )}
+      <div data-expanded={toolsOpen} className="companion-file-header max-h-[55%] shrink-0 overflow-y-auto overscroll-contain">
+        <div data-from-search={openedFromSearch} className="companion-file-path flex items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+          <button ref={backRef} type="button" data-testid="workspace-file-back"
+            aria-label={backLabel} title={backLabel} onClick={onBack} className={`${ICON_ACTION} gap-1`}>
+            <ArrowLeft className="size-3.5" aria-hidden="true" />
+            {openedFromSearch && <span className="companion-search-back text-[0.6875rem]">{backLabel}</span>}
+          </button>
           <nav aria-label={t('panes.files.breadcrumbs')} className="min-w-0 flex-1">
-            <ol className="flex max-h-16 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
+            <ol className="companion-file-ancestors flex max-h-16 flex-wrap items-center gap-y-0.5 overflow-y-auto overflow-x-hidden">
               {ancestors.map((label, index) => {
                 const path = segments.slice(0, index).join('/');
                 return (
@@ -272,184 +244,184 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
               {name}
             </p>
           </nav>
-          {!openedFromSearch && (
-            <button
-              type="button"
-              data-testid="workspace-file-refresh"
-              aria-label={refreshLabel}
-              title={refreshLabel}
-              onClick={retry}
-              className={ICON_ACTION}
-            >
-              <RefreshCw className="size-3.5" aria-hidden="true" />
-            </button>
-          )}
+          <button type="button" data-testid="workspace-file-refresh"
+            aria-label={refreshLabel} title={refreshLabel} onClick={retry} className={ICON_ACTION}>
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+          </button>
+          <button type="button" className={`companion-file-toggle ${ICON_ACTION}`} data-testid="workspace-file-tools"
+            aria-controls={toolsId} aria-expanded={toolsOpen}
+            title={t('panes.files.tools')} aria-label={t('panes.files.tools')} onClick={() => setToolsOpen(open => !open)}>
+            <SlidersHorizontal className="size-3.5" aria-hidden />
+            {(data?.truncated || windowStartBytes > 0) && <span className="text-[0.6875rem]">{t('panes.files.partial')}</span>}
+          </button>
         </div>
-      </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
-        {previewKind && content !== null && (
-          <div role="group" aria-label={t('panes.files.viewMode')} className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
-            <button
-              type="button"
-              data-testid="workspace-file-show-preview"
-              aria-pressed={previewing}
-              onClick={() => setShowPreview(true)}
-              className={`${ACTION} min-h-6 ${previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
-            >
-              {t('panes.files.previewMode')}
-            </button>
-            <button
-              type="button"
-              data-testid="workspace-file-show-source"
-              aria-pressed={!previewing}
-              onClick={() => setShowPreview(false)}
-              className={`${ACTION} min-h-6 ${!previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
-            >
-              {t('panes.files.sourceMode')}
-            </button>
-          </div>
-        )}
-        <CopyButton
-          key={file.path}
-          text={file.path}
-          label={t('panes.files.copyPath')}
-          title={t('panes.files.copyPathTitle')}
-          copiedLabel={t('panes.files.copiedPath')}
-          data-testid="workspace-file-copy-path"
-          size="xs"
-        />
-        {content !== null && (
-          <>
+        <div id={toolsId} className="companion-file-tools">
+          <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-1.5">
+            {previewKind && content !== null && (
+              <div role="group" aria-label={t('panes.files.viewMode')} className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+                <button
+                  type="button"
+                  data-testid="workspace-file-show-preview"
+                  aria-pressed={previewing}
+                  onClick={() => setShowPreview(true)}
+                  className={`${ACTION} min-h-6 ${previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
+                >
+                  {t('panes.files.previewMode')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="workspace-file-show-source"
+                  aria-pressed={!previewing}
+                  onClick={() => setShowPreview(false)}
+                  className={`${ACTION} min-h-6 ${!previewing ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]' : ''}`}
+                >
+                  {t('panes.files.sourceMode')}
+                </button>
+              </div>
+            )}
             <CopyButton
-              key={`${file.path}:content`}
-              text={content}
-              label={t('panes.files.copyContent')}
-              title={t('panes.files.copyContentTitle')}
-              copiedLabel={t('panes.files.copiedContent')}
-              data-testid="workspace-file-copy-content"
+              key={file.path}
+              text={file.path}
+              label={t('panes.files.copyPath')}
+              title={t('panes.files.copyPathTitle')}
+              copiedLabel={t('panes.files.copiedPath')}
+              data-testid="workspace-file-copy-path"
               size="xs"
-              disabled={content.length === 0}
             />
-            {!previewing && content.length > 0 && (
-              <button
-                type="button"
-                data-testid="workspace-file-wrap"
-                aria-pressed={wrapped}
-                title={t('panes.files.wrap')}
-                onClick={() => setWrapped((current) => !current)}
-                className={`${ACTION} min-h-6 border ${wrapped ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]' : 'border-[var(--border-default)]'}`}
-              >
-                {t('panes.files.wrap')}
-              </button>
-            )}
-          </>
-        )}
-      </div>
-
-      {data && (
-        <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
-          <p data-testid="workspace-file-metadata" className="flex flex-wrap gap-x-3 tabular-nums">
-            <span>{t('panes.files.bytes', { count: data.sizeBytes.toLocaleString(locale) })}</span>
             {content !== null && (
-              <span>{lines.length === 1 ? t('panes.files.oneLine') : t('panes.files.lines', { count: lines.length.toLocaleString(locale) })}</span>
+              <>
+                <CopyButton
+                  key={`${file.path}:content`}
+                  text={content}
+                  label={t('panes.files.copyContent')}
+                  title={t('panes.files.copyContentTitle')}
+                  copiedLabel={t('panes.files.copiedContent')}
+                  data-testid="workspace-file-copy-content"
+                  size="xs"
+                  disabled={content.length === 0}
+                />
+                {!previewing && content.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="workspace-file-wrap"
+                    aria-pressed={wrapped}
+                    title={t('panes.files.wrap')}
+                    onClick={() => setWrapped((current) => !current)}
+                    className={`${ACTION} min-h-6 border ${wrapped ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-fg)]' : 'border-[var(--border-default)]'}`}
+                  >
+                    {t('panes.files.wrap')}
+                  </button>
+                )}
+              </>
             )}
-          </p>
-          {(data.truncated || windowStartBytes > 0) && continuation && (
-            <div
-              data-testid={data.truncated ? 'workspace-file-truncated' : 'workspace-file-window'}
-              data-window-start={windowStartBytes}
-              data-window-end={loadedBytes}
-              data-at-eof={String(!data.truncated)}
-              className="mt-1.5 space-y-1.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {data.truncated && continuation.isWindowFull
-                    ? t('panes.files.windowRangeAtCap', {
-                        start: windowStartBytes.toLocaleString(locale),
-                        end: loadedBytes.toLocaleString(locale),
-                        total: data.sizeBytes.toLocaleString(locale),
-                        limit: formatAttachmentSize(MAX_TOTAL_VIEWER_BYTES) ?? '4 MB',
-                      })
-                    : windowStartBytes > 0
-                      ? t(data.truncated ? 'panes.files.windowRange' : 'panes.files.windowRangeEof', {
-                          start: windowStartBytes.toLocaleString(locale),
-                          end: loadedBytes.toLocaleString(locale),
-                          total: data.sizeBytes.toLocaleString(locale),
-                        })
-                      : t('panes.files.fileTruncated', {
-                          loaded: loadedBytes.toLocaleString(locale),
-                          total: data.sizeBytes.toLocaleString(locale),
-                          limit: MAX_PREVIEW_BYTES.toLocaleString(locale),
-                        })}
-                </p>
+          </div>
+
+          {data && (
+            <div className="shrink-0 border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.6875rem] text-[var(--text-secondary)]">
+              <p data-testid="workspace-file-metadata" className="flex flex-wrap gap-x-3 tabular-nums">
+                <span>{t('panes.files.bytes', { count: data.sizeBytes.toLocaleString(locale) })}</span>
                 {content !== null && (
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {data.truncated && (
-                      <button
-                        type="button"
-                        data-testid="workspace-file-load-more"
-                        data-window-mode={continuation.isWindowFull ? 'next-window' : 'append'}
-                        disabled={loadingMore}
-                        onClick={onLoadMore}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
-                      >
-                        {loadingMore
-                          ? t('panes.files.loadingMore')
-                          : (() => {
-                              const { remainingBytes, isWindowFull, chunkLimit } = continuation;
-                              if (isWindowFull) {
-                                const nextBytes =
-                                  remainingBytes > 0 ? Math.min(remainingBytes, chunkLimit) : chunkLimit;
-                                return t('panes.files.loadNextWindow', {
-                                  size:
-                                    formatAttachmentSize(nextBytes) ??
-                                    `${nextBytes.toLocaleString(locale)} B`,
-                                });
-                              }
-                              if (remainingBytes > 0 && remainingBytes <= chunkLimit) {
-                                return t('panes.files.loadRemaining', {
-                                  size:
-                                    formatAttachmentSize(remainingBytes) ??
-                                    `${remainingBytes.toLocaleString(locale)} B`,
-                                });
-                              }
-                              return t('panes.files.loadNextChunk', {
-                                size:
-                                  formatAttachmentSize(chunkLimit) ??
-                                  `${chunkLimit.toLocaleString(locale)} B`,
-                              });
-                            })()}
-                      </button>
-                    )}
-                    {windowStartBytes > 0 && (
-                      <button
-                        type="button"
-                        data-testid="workspace-file-back-to-start"
-                        onClick={backToStart}
-                        className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem]`}
-                      >
-                        {t('panes.files.backToStart')}
-                      </button>
+                  <span>{lines.length === 1 ? t('panes.files.oneLine') : t('panes.files.lines', { count: lines.length.toLocaleString(locale) })}</span>
+                )}
+              </p>
+              {(data.truncated || windowStartBytes > 0) && continuation && (
+                <div
+                  data-testid={data.truncated ? 'workspace-file-truncated' : 'workspace-file-window'}
+                  data-window-start={windowStartBytes}
+                  data-window-end={loadedBytes}
+                  data-at-eof={String(!data.truncated)}
+                  className="mt-1.5 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      {data.truncated && continuation.isWindowFull
+                        ? t('panes.files.windowRangeAtCap', {
+                            start: windowStartBytes.toLocaleString(locale),
+                            end: loadedBytes.toLocaleString(locale),
+                            total: data.sizeBytes.toLocaleString(locale),
+                            limit: formatAttachmentSize(MAX_TOTAL_VIEWER_BYTES) ?? '4 MB',
+                          })
+                        : windowStartBytes > 0
+                          ? t(data.truncated ? 'panes.files.windowRange' : 'panes.files.windowRangeEof', {
+                              start: windowStartBytes.toLocaleString(locale),
+                              end: loadedBytes.toLocaleString(locale),
+                              total: data.sizeBytes.toLocaleString(locale),
+                            })
+                          : t('panes.files.fileTruncated', {
+                              loaded: loadedBytes.toLocaleString(locale),
+                              total: data.sizeBytes.toLocaleString(locale),
+                              limit: MAX_PREVIEW_BYTES.toLocaleString(locale),
+                            })}
+                    </p>
+                    {content !== null && (
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {data.truncated && (
+                          <button
+                            type="button"
+                            data-testid="workspace-file-load-more"
+                            data-window-mode={continuation.isWindowFull ? 'next-window' : 'append'}
+                            disabled={loadingMore}
+                            onClick={onLoadMore}
+                            className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem] disabled:cursor-not-allowed disabled:opacity-55`}
+                          >
+                            {loadingMore
+                              ? t('panes.files.loadingMore')
+                              : (() => {
+                                  const { remainingBytes, isWindowFull, chunkLimit } = continuation;
+                                  if (isWindowFull) {
+                                    const nextBytes =
+                                      remainingBytes > 0 ? Math.min(remainingBytes, chunkLimit) : chunkLimit;
+                                    return t('panes.files.loadNextWindow', {
+                                      size:
+                                        formatAttachmentSize(nextBytes) ??
+                                        `${nextBytes.toLocaleString(locale)} B`,
+                                    });
+                                  }
+                                  if (remainingBytes > 0 && remainingBytes <= chunkLimit) {
+                                    return t('panes.files.loadRemaining', {
+                                      size:
+                                        formatAttachmentSize(remainingBytes) ??
+                                        `${remainingBytes.toLocaleString(locale)} B`,
+                                    });
+                                  }
+                                  return t('panes.files.loadNextChunk', {
+                                    size:
+                                      formatAttachmentSize(chunkLimit) ??
+                                      `${chunkLimit.toLocaleString(locale)} B`,
+                                  });
+                                })()}
+                          </button>
+                        )}
+                        {windowStartBytes > 0 && (
+                          <button
+                            type="button"
+                            data-testid="workspace-file-back-to-start"
+                            onClick={backToStart}
+                            className={`${ACTION} min-h-6 shrink-0 border border-[var(--border-default)] bg-[var(--bg-surface)] text-[0.6875rem]`}
+                          >
+                            {t('panes.files.backToStart')}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
-                )}
-              </div>
-              {loadMoreError && (
-                <p
-                  role="alert"
-                  data-testid="workspace-file-load-more-error"
-                  className="text-[0.6875rem] text-rose-700 dark:text-rose-300"
-                >
-                  {t(loadMoreError)}
-                </p>
+                  {loadMoreError && (
+                    <p
+                      role="alert"
+                      data-testid="workspace-file-load-more-error"
+                      className="text-[0.6875rem] text-rose-700 dark:text-rose-300"
+                    >
+                      {t(loadMoreError)}
+                    </p>
+                  )}
+                </div>
               )}
             </div>
           )}
-        </div>
-      )}
 
+        </div>
+      </div>
       {content ? (
         previewing && previewKind === 'markdown' ? (
           <WorkspaceMarkdownPreview
@@ -480,12 +452,14 @@ function FileViewer({ file, rootName, openedFromSearch, backRef, onBack, onDirec
 function WorkspaceFilesScope({
   workspaceId,
   paneId,
+  taskId,
   paneName,
   contextPath,
   initialFileOpen,
   onInitialFileOpenConsumed,
   onCloseDrawer,
   headerHeightRem,
+  scopeControl,
   focusFilterOnOpen,
 }: WorkspaceFilesPanelProps) {
   const { locale, t } = useI18n();
@@ -546,10 +520,10 @@ function WorkspaceFilesScope({
     save({ status: 'loading' });
     try {
       const data = await apiClient.listWorkspaceFiles(workspaceId, {
-        path, paneId, maxEntries: MAX_DIRECTORY_ENTRIES, signal: controller.signal,
+        path, paneId, taskId, maxEntries: MAX_DIRECTORY_ENTRIES, signal: controller.signal,
       });
       if (!isCurrent()) return;
-      if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.path !== path) {
+      if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.taskId !== taskId || data.path !== path) {
         save({ status: 'error', message: 'panes.files.folderError' });
         return;
       }
@@ -559,7 +533,7 @@ function WorkspaceFilesScope({
     } finally {
       if (isCurrent()) directoryRequests.current.delete(path);
     }
-  }, [paneId, workspaceId]);
+  }, [paneId, taskId, workspaceId]);
 
   const closeFile = useCallback(() => {
     restoreScrollOnReturnRef.current = true;
@@ -595,10 +569,10 @@ function WorkspaceFilesScope({
     setFile({ status: 'loading', path });
     try {
       const data = await apiClient.readWorkspaceFileContent(workspaceId, {
-        path, paneId, maxBytes: MAX_PREVIEW_BYTES, signal: controller.signal,
+        path, paneId, taskId, maxBytes: MAX_PREVIEW_BYTES, signal: controller.signal,
       });
       if (!isCurrent()) return;
-      if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.path !== path) {
+      if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.taskId !== taskId || data.path !== path) {
         setFile({ status: 'error', path, message: 'panes.files.fileError' });
         return;
       }
@@ -623,7 +597,7 @@ function WorkspaceFilesScope({
     } finally {
       if (isCurrent()) fileRequest.current = null;
     }
-  }, [abortFile, openDirectory, paneId, workspaceId]);
+  }, [abortFile, openDirectory, paneId, taskId, workspaceId]);
 
   const consumeFragment = useCallback((path: string, fragment: string) => {
     setFile((current) =>
@@ -689,13 +663,13 @@ function WorkspaceFilesScope({
     try {
       const chunk = await apiClient.readWorkspaceFileContent(workspaceId, {
         path: targetPath,
-        paneId,
+        paneId, taskId,
         maxBytes: chunkLimit,
         offsetBytes: startOffset,
         signal: controller.signal,
       });
       if (!isCurrent()) return;
-      if (chunk.workspaceId !== workspaceId || chunk.paneId !== paneId || chunk.path !== targetPath) {
+      if (chunk.workspaceId !== workspaceId || chunk.paneId !== paneId || chunk.taskId !== taskId || chunk.path !== targetPath) {
         setFile((current) =>
           current && current.status === 'ready' && current.path === targetPath
             ? { ...current, loadingMore: false, loadMoreError: 'panes.files.loadMoreError' }
@@ -709,12 +683,12 @@ function WorkspaceFilesScope({
         const freshLimit = Math.min(1024 * 1024, Math.max(MAX_PREVIEW_BYTES, startOffset + chunkLimit));
         const fresh = await apiClient.readWorkspaceFileContent(workspaceId, {
           path: targetPath,
-          paneId,
+          paneId, taskId,
           maxBytes: freshLimit,
           signal: controller.signal,
         });
         if (!isCurrent()) return;
-        if (fresh.workspaceId !== workspaceId || fresh.paneId !== paneId || fresh.path !== targetPath) {
+        if (fresh.workspaceId !== workspaceId || fresh.paneId !== paneId || fresh.taskId !== taskId || fresh.path !== targetPath) {
           setFile((current) =>
             current && current.status === 'ready' && current.path === targetPath
               ? { ...current, loadingMore: false, loadMoreError: 'panes.files.loadMoreError' }
@@ -794,7 +768,7 @@ function WorkspaceFilesScope({
     } finally {
       if (isCurrent()) fileRequest.current = null;
     }
-  }, [abortFile, file, paneId, workspaceId]);
+  }, [abortFile, file, paneId, taskId, workspaceId]);
 
   useEffect(() => {
     if (!initialFileOpen || initialFileOpen.seq <= lastConsumedOpenSeqRef.current) return;
@@ -848,13 +822,13 @@ function WorkspaceFilesScope({
       void apiClient
         .searchWorkspaceFiles(workspaceId, {
           q: trimmedFilter,
-          paneId,
+          paneId, taskId,
           limit: MAX_SEARCH_RESULTS,
           signal: controller.signal,
         })
         .then((data) => {
           if (!isCurrent()) return;
-          if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.query !== trimmedFilter) {
+          if (data.workspaceId !== workspaceId || data.paneId !== paneId || data.taskId !== taskId || data.query !== trimmedFilter) {
             setSearchState({ status: 'error', query: trimmedFilter, message: 'panes.files.searchError' });
             return;
           }
@@ -876,7 +850,7 @@ function WorkspaceFilesScope({
     return () => {
       abortSearch();
     };
-  }, [abortSearch, paneId, searchReloadNonce, trimmedFilter, workspaceId]);
+  }, [abortSearch, paneId, taskId, searchReloadNonce, trimmedFilter, workspaceId]);
 
   function refreshTree() {
     abortDirectories();
@@ -1035,13 +1009,13 @@ function WorkspaceFilesScope({
   const root = directories.get('');
   const refreshLabel = t('panes.files.refreshTree');
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
+    <div className="companion-panel flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden text-xs">
       <header
         data-testid="workspace-files-context"
         style={headerHeightRem ? { minHeight: `${headerHeightRem}rem` } : undefined}
         className={`flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 ${headerHeightRem ? '' : 'min-h-8'}`}
       >
-        <div className="flex min-w-0 items-center gap-2">
+        {scopeControl ?? <div className="flex min-w-0 items-center gap-2">
           <Folder className="size-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
           <span title={contextPath || rootName} className="min-w-0 truncate text-xs font-medium text-[var(--text-primary)]">
             {rootName}
@@ -1051,7 +1025,7 @@ function WorkspaceFilesScope({
               {paneName}
             </span>
           )}
-        </div>
+        </div>}
         <div className="flex shrink-0 items-center gap-0.5">
           {!file && (
             <button
@@ -1227,6 +1201,6 @@ function WorkspaceFilesScope({
 }
 
 export function WorkspaceFilesPanel(props: WorkspaceFilesPanelProps) {
-  const { workspaceId, paneId, contextPath } = props;
-  return <WorkspaceFilesScope key={JSON.stringify([workspaceId, paneId, contextPath])} {...props} />;
+  const { workspaceId, paneId, taskId, contextPath } = props;
+  return <WorkspaceFilesScope key={JSON.stringify([workspaceId, paneId, taskId, contextPath])} {...props} />;
 }

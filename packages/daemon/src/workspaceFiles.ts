@@ -10,6 +10,7 @@ import type {
   WorkspaceFileSearchResponse,
   WorkspaceFileSearchSource,
   WorkspaceFilesResponse,
+  WorkspaceReadScope,
 } from '@24hours/shared';
 import { DaemonHttpError } from './errors.js';
 
@@ -74,9 +75,8 @@ function resolveRuntime(overrides?: WorkspaceFilesRuntime): ResolvedWorkspaceFil
   };
 }
 
-interface WorkspaceFileScope {
+interface WorkspaceFileScope extends WorkspaceReadScope {
   workspaceId: string;
-  paneId?: string;
   rootPath: string;
 }
 

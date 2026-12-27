@@ -641,6 +641,26 @@ async function handleApplyTeamDraftRoute(
   return true;
 }
 
+async function resolveReadScope(ctx: DaemonRouteContext, { workspace, url }: WorkspaceRouteContext) {
+  const paneIds = url.searchParams.getAll('paneId');
+  const taskIds = url.searchParams.getAll('taskId');
+  if (paneIds.length + taskIds.length > 1) {
+    throw new DaemonHttpError(400, 'INVALID_SCOPE', 'Choose a single pane or task to inspect.');
+  }
+  const paneId = paneIds[0];
+  const taskId = taskIds[0];
+  let rootPath = workspace.repoPath;
+  if (taskId !== undefined) {
+    rootPath = await ctx.gitManager.taskReadDirectory(workspace, taskId);
+  } else if (paneId !== undefined) {
+    const pane = workspace.panes.find(candidate => candidate.id === paneId);
+    if (!pane) throw new DaemonHttpError(404, 'PANE_NOT_FOUND', 'Pane not found in this workspace.');
+    const runtime = ctx.ptyManager.getPaneState(pane);
+    rootPath = runtime.worktreePath || runtime.cwd || pane.cwd || rootPath;
+  }
+  return { paneId, taskId, rootPath };
+}
+
 export async function handleWorkspaceScopedRoutes(
   ctx: DaemonRouteContext,
   wsCtx: WorkspaceRouteContext,
@@ -810,37 +830,16 @@ export async function handleWorkspaceScopedRoutes(
 
   // --- WORKSPACE LIVE GIT CHANGES ---
   if (section === 'git' && parts[4] === 'changes' && parts.length === 5 && method === 'GET') {
-    const ws = ctx.store.getWorkspace(workspaceId);
-    if (!ws) {
-      sendError(
-        res,
-        404,
-        'WORKSPACE_NOT_FOUND',
-        `Workspace ${workspaceId} not found.`,
-        undefined,
-        corsHeaders,
-      );
-      return true;
-    }
-    const paneIdParam = url.searchParams.get('paneId')?.trim() || undefined;
+    res.setHeader('Cache-Control', 'no-store');
+    const { paneId, taskId, rootPath } = await resolveReadScope(ctx, wsCtx);
     const files = url.searchParams.getAll('file');
     const maxBytesRaw = url.searchParams.get('maxBytes');
     const maxLinesRaw = url.searchParams.get('maxLines');
     const maxBytes = maxBytesRaw !== null ? Number(maxBytesRaw) : undefined;
     const maxLines = maxLinesRaw !== null ? Number(maxLinesRaw) : undefined;
 
-    let targetCwd: string | undefined;
-    if (paneIdParam) {
-      const paneCfg = ws.panes.find((p) => p.id === paneIdParam);
-      if (paneCfg) {
-        const paneState = ctx.ptyManager.getPaneState(paneCfg);
-        targetCwd = paneState.worktreePath || paneState.cwd || paneCfg.cwd || ws.repoPath;
-      }
-    }
-
-    const changes = await ctx.gitManager.getWorkingTreeChanges(ws, {
-      cwd: targetCwd,
-      paneId: paneIdParam,
+    const changes = await ctx.gitManager.getWorkingTreeChanges(workspace, {
+      cwd: rootPath, paneId, taskId,
       files,
       previewId: url.searchParams.get('previewId') ?? undefined,
       maxBytes:
@@ -860,21 +859,7 @@ export async function handleWorkspaceScopedRoutes(
     (parts.length === 5 || parts.length === 6)
   ) {
     res.setHeader('Cache-Control', 'no-store');
-    const rawPaneId = url.searchParams.get('paneId');
-    const paneIdParam = rawPaneId !== null && rawPaneId !== '' ? rawPaneId : undefined;
-    let targetCwd: string | undefined;
-    if (paneIdParam !== undefined) {
-      const paneCfg = workspace.panes.find((candidate) => candidate.id === paneIdParam);
-      if (!paneCfg) {
-        throw new DaemonHttpError(
-          404,
-          'PANE_NOT_FOUND',
-          `Pane ${paneIdParam} not found in this workspace.`,
-        );
-      }
-      const paneState = ctx.ptyManager.getPaneState(paneCfg);
-      targetCwd = paneState.worktreePath || paneState.cwd || paneCfg.cwd || workspace.repoPath;
-    }
+    const { paneId, taskId, rootPath } = await resolveReadScope(ctx, wsCtx);
 
     if (parts.length === 5) {
       const limit = parsePositiveIntQueryParam(url, 'limit', MAX_GIT_COMMITS_LIMIT);
@@ -894,8 +879,7 @@ export async function handleWorkspaceScopedRoutes(
       }
 
       const commits = await ctx.gitManager.getWorkspaceCommits(workspace, {
-        cwd: targetCwd,
-        paneId: paneIdParam,
+        cwd: rootPath, paneId, taskId,
         limit,
         skip,
         scope,
@@ -909,8 +893,7 @@ export async function handleWorkspaceScopedRoutes(
     const maxBytes = parsePositiveIntQueryParam(url, 'maxBytes', 2 * 1024 * 1024);
     const maxLines = parsePositiveIntQueryParam(url, 'maxLines', 50_000);
     const detail = await ctx.gitManager.getWorkspaceCommitDetail(workspace, rawSha, {
-      cwd: targetCwd,
-      paneId: paneIdParam,
+      cwd: rootPath, paneId, taskId,
       file: fileParam,
       maxBytes,
       maxLines,
@@ -927,17 +910,8 @@ export async function handleWorkspaceScopedRoutes(
     method === 'GET' &&
     (parts.length === 4 || isFileContent || isFileSearch)
   ) {
-    if (isFileContent || isFileSearch) res.setHeader('Cache-Control', 'no-store');
-    const paneId = url.searchParams.get('paneId') ?? undefined;
-    let rootPath = workspace.repoPath;
-    if (paneId !== undefined) {
-      const pane = workspace.panes.find((candidate) => candidate.id === paneId);
-      if (!pane) throw new DaemonHttpError(404, 'PANE_NOT_FOUND', 'Pane not found in this workspace.');
-      const runtime = ctx.ptyManager.getPaneState(pane);
-      rootPath = runtime.worktreePath || runtime.cwd || pane.cwd || rootPath;
-    }
-
-    const scope = { workspaceId, paneId, rootPath };
+    res.setHeader('Cache-Control', 'no-store');
+    const scope = { workspaceId, ...await resolveReadScope(ctx, wsCtx) };
     const path = url.searchParams.get('path') ?? undefined;
     if (isFileSearch) {
       const controller = new AbortController();

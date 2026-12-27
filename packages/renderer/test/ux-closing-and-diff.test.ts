@@ -1531,6 +1531,7 @@ describe('Task #50 UX closing & shared UnifiedDiffViewer', () => {
     it('keeps ChangesCompanionDrawer working-tree integration green via UnifiedDiffViewer', async () => {
       const changesResp: WorkspaceGitChangesResponse = {
         workspaceId: workspaceA.id,
+        paneId: paneDev.id,
         cwd: workspaceA.repoPath,
         branch: 'main',
         headSha: 'abc1234',

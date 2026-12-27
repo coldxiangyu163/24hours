@@ -24,6 +24,7 @@ import {
   getTaskUserFeedback,
   getTaskWorkflowRequirements,
   getVerificationFailureState,
+  isExternalPrTask,
   normalizeCustomMergeCommitMessage,
   normalizeFullGitSha,
   type Alert,
@@ -1001,11 +1002,6 @@ export class GitManager {
     return fallbackDir;
   }
 
-  /**
-   * Executes optional workspace `verifyCommands` inside the task's checkout (or matching
-   * monorepo subdirectory when `cmd.cwdScope === 'workspace'`) with
-   * cross-platform process-tree timeout termination and binds the result to `headSha`.
-   */
   async assertCheckout(repo: string, path: string, branch: string): Promise<void> {
     const expected = realpathOrResolve(path);
     const registered = (await this.listRegisteredWorktrees(repo)).find(w => w.path === expected);
@@ -1016,6 +1012,38 @@ export class GitManager {
     }
   }
 
+  /** Resolve a read-only selection without creating, checking out or repairing a branch. */
+  async taskReadDirectory(workspace: WorkspaceConfig, taskId: string): Promise<string> {
+    const task = this.store.getTask(taskId);
+    if (!task || task.workspaceId !== workspace.id) {
+      throw new DaemonHttpError(404, 'TASK_NOT_FOUND', 'Task not found in this workspace.');
+    }
+    const { worktreePath, branchName } = task;
+    const unavailable = new DaemonHttpError(409, 'WORKTREE_CHANGED', 'The selected task checkout is unavailable.');
+    if (!worktreePath || !isAbsolute(worktreePath) || !branchName ||
+        task.archived || task.status === 'done' || task.mergedSha || isExternalPrTask(task)) throw unavailable;
+    try {
+      const root = realpathSync.native(worktreePath);
+      const [repoGit, checkoutGit] = await Promise.all([
+        this.absoluteGitPath(workspace.repoPath, '--git-common-dir'),
+        this.absoluteGitPath(root, '--git-common-dir'),
+        this.assertCheckout(workspace.repoPath, root, branchName),
+      ]);
+      const current = this.store.getTask(taskId);
+      if (repoGit !== checkoutGit || current?.workspaceId !== workspace.id || current.archived ||
+          current.status === 'done' || current.mergedSha || current.worktreePath !== worktreePath ||
+          current.branchName !== branchName || isExternalPrTask(current)) throw unavailable;
+      return root;
+    } catch {
+      throw unavailable;
+    }
+  }
+
+  /**
+   * Executes optional workspace `verifyCommands` inside the task's checkout (or matching
+   * monorepo subdirectory when `cmd.cwdScope === 'workspace'`) with
+   * cross-platform process-tree timeout termination and binds the result to `headSha`.
+   */
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
