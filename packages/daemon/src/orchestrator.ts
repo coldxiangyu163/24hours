@@ -22,6 +22,7 @@ import {
   isExternalPrTask,
   normalizeExternalPrHeadSha,
   normalizeFullGitSha,
+  preferredPaneForRole,
   resolveEffectiveReviewMode,
   shouldEscalateReview,
   type AddUserFeedbackRequest,
@@ -112,6 +113,9 @@ interface ReviewHead {
 }
 
 interface SendToPaneContext {
+  /** Only direct terminal requests may target a command interpreter. All
+   * daemon-generated notices, review summaries and patrols are prompts. */
+  directInput?: boolean;
   fromRole?: HandoffEvent['fromRole'];
   taskEventActor?: string;
   round?: number;
@@ -289,7 +293,7 @@ export class Orchestrator {
     workspaceId: string,
     paneId: string,
     req: SendPaneMessageRequest,
-    extra: SendToPaneContext = {},
+    extra: SendToPaneContext = { directInput: true },
   ): Promise<HandoffEvent> {
     const taskRef = req.taskId?.trim();
     if (!taskRef) return this.deliverToPane(workspaceId, paneId, req, extra);
@@ -415,6 +419,7 @@ export class Orchestrator {
     let latest: HandoffEvent | undefined;
     const deliveryEventActor = extra.taskEventActor ?? 'daemon';
     const initialResult = this.ptyManager.sendAutomatedMessage({
+      generatedPrompt: !extra.directInput || Boolean(req.expectedRecipient),
       workspaceId,
       paneId: toPane.id,
       handoffId: handoff.id,
@@ -727,7 +732,7 @@ export class Orchestrator {
       const ref = bindExternalPrObservation(pr, remote, reopeningClosed);
       if (!reopeningClosed && !hasNewExternalPrHead(prior, { headSha: ref.headSha, observedAt: pr.observedAt })) {
         const canRetry = task.status === 'review' && (!prior.headSha || remote.headSha.startsWith(prior.headSha));
-        const advisor = canRetry ? workspace.panes.find((pane) => pane.role === 'advisor') : undefined;
+        const advisor = canRetry ? preferredPaneForRole(workspace.panes, 'advisor') : undefined;
         const handoff = advisor ? await this.notifyAdvisorOfExternalPr(workspace, advisor, task, prior) : undefined;
         return { task, action: 'existing', handoff };
       }
@@ -915,7 +920,7 @@ export class Orchestrator {
   }
 
   private requireExternalPrReviewTeam(workspace: WorkspaceConfig): PaneConfig {
-    const advisor = workspace.panes.find((pane) => pane.role === 'advisor');
+    const advisor = preferredPaneForRole(workspace.panes, 'advisor');
     if (!advisor || !workspace.panes.some((pane) => pane.role === 'review')) {
       throw new DaemonHttpError(409, 'EXTERNAL_PR_REVIEW_TEAM_REQUIRED', 'Arrange PR reviews in a workspace with an Advisor and a Review pane.');
     }
@@ -1082,10 +1087,15 @@ export class Orchestrator {
     if (targetWorkspaceId === workspaceId) {
       throw new DaemonHttpError(400, 'VALIDATION_ERROR', 'Choose a different destination workspace.');
     }
-    if (!this.store.getWorkspace(targetWorkspaceId)) {
+    const destination = this.store.getWorkspace(targetWorkspaceId);
+    if (!destination) {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${targetWorkspaceId} not found.`);
     }
 
+    // A transfer can spend time checking Git and cleaning up. Keep the original
+    // recipient, including its client and role, through that entire operation.
+    const advisors = destination.panes.filter(p => p.role === 'advisor');
+    const advisor = advisors.find(p => p.adapterId !== 'shell') ?? advisors.find(p => p.command?.trim());
     const transferStartSeq = this.ptyManager.getPaneStartSeq();
     const gitCheck = await this.gitManager.checkTaskTransfer(workspace, source).catch((err: unknown) => {
       if (!this.store.getTask(taskId)) {
@@ -1158,11 +1168,11 @@ export class Orchestrator {
 
     if (dispatchToAdvisor) {
       try {
-        const advisor = this.store.findPaneByRole(targetWorkspaceId, 'advisor');
         if (advisor) {
           const { task, handoff } = await this.handoffTask(targetWorkspaceId, moved.task.id, {
             kind: 'assign',
             toPaneId: advisor.id,
+            expectedRecipient: { role: advisor.role, adapterId: advisor.adapterId },
             message: `Transferred task from ${workspace.name}: ${moved.task.title}\n\n${moved.task.description}`,
             attachments: moved.task.attachments,
           });
@@ -1245,9 +1255,10 @@ export class Orchestrator {
     const manualEscalation = req.kind === 'advisor_escalation' && !capExceeded;
     const escalated = capExceeded || manualEscalation;
 
-    const advisorPane: PaneConfig | undefined = escalated
-      ? this.store.findPaneByRole(workspaceId, 'advisor')
-      : undefined;
+    const advisorPane = !escalated ? undefined
+      : manualEscalation && requestedTarget.role === 'advisor' ? requestedTarget
+      : req.expectedRecipient ? workspace.panes.find(p => p.role === 'advisor' && p.adapterId !== 'shell')
+      : this.store.findPaneByRole(workspaceId, 'advisor');
 
     const displayRound = externalPr ? Math.max(1, reviewRound)
       : isReviewSubmit && !escalated ? reviewRound + 1 : reviewRound;
@@ -1498,6 +1509,8 @@ export class Orchestrator {
         escalatedToAdvisor: escalated,
         skipTaskContextPrefix: true,
         worktreeReady: true,
+        // Preserve explicit CLI input, including task-bound directory alignment.
+        directInput: !req.expectedRecipient && !escalated,
         shellText: req.message,
       },
     );
@@ -2267,7 +2280,7 @@ export class Orchestrator {
     for (const alert of saved.alerts) this.callbacks.onAlertUpdated?.(workspaceId, alert);
     this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', task);
 
-    const advisor = workspace.panes.find((pane) => pane.role === 'advisor');
+    const advisor = preferredPaneForRole(workspace.panes, 'advisor');
     let handoff: HandoffEvent | undefined;
     if (reviewer.role === 'review' && advisor && pendingReviewerPaneIds.length === 0) {
       const key = computeSynthesisKey(round, headSha, reviewPanes, votes);
@@ -2352,7 +2365,7 @@ export class Orchestrator {
       : resolveEffectiveReviewMode(configuredReviewMode, task, resolvedHeadSha);
     const reviewPanes = allPanes.filter((p) => p.role === 'review');
     const isMultiReview = reviewMode !== 'single' && reviewPanes.length >= 2;
-    const advisorPane = allPanes.find((p) => p.role === 'advisor');
+    const advisorPane = preferredPaneForRole(allPanes, 'advisor');
     const advisorRework = reviewerPane.role === 'advisor' && req.decision === 'changes_requested';
     const advisorRulingAtCap = advisorRework && shouldEscalateReview(task.reviewRound, maxRounds);
 
@@ -3406,7 +3419,7 @@ export class Orchestrator {
     const latestMergeAuthority = latestWorkspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
     const latestAdvisorCanMerge =
       latestMergeAuthority === 'advisor' || latestMergeAuthority === 'either';
-    const advisorPane = latestWorkspace.panes.find((p) => p.role === 'advisor');
+    const advisorPane = preferredPaneForRole(latestWorkspace.panes, 'advisor');
 
     const mergeAuthorityOpenedForAdvisor =
       latestAdvisorCanMerge && change.previousMergeAuthority === 'human';

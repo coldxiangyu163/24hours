@@ -418,7 +418,7 @@ export function BatchTaskChecklistView({
         </div>
 
         {effectiveDispatchTarget !== 'none' && (
-          <DispatchRecipient testId="batch-task-recipient" candidates={selectedWorkspace?.panes.filter(p => p.role === effectiveDispatchTarget) ?? []}
+          <DispatchRecipient testId="batch-task-recipient" candidates={plan.candidates}
             selected={missing ? undefined : activeRoute.pane} runtimes={runtimes}
             disabled={submitting || (committedDispatchTarget !== null && !notice?.blocked)}
             onSelect={pane => onSelectDispatchTarget(effectiveDispatchTarget, pane)} />

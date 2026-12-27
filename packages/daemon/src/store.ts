@@ -1,5 +1,5 @@
 import type { StatementSync } from 'node:sqlite';
-import { PATROL_RECENT_RUN_LIMIT } from '@24hours/shared';
+import { INTERRUPTED_HANDOFF, PATROL_RECENT_RUN_LIMIT, STOPPED_HANDOFF } from '@24hours/shared';
 import type {
   Alert,
   AlertKind,
@@ -344,11 +344,11 @@ export class DaemonStore {
   }
 
   recoverInterruptedHandoffs(): void {
-    this.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = 'cancelled', delivery_error = 'Stopped before delivery on daemon restart.'
-      WHERE delivery_status IN ('queued','waiting_idle','waiting_draft_shield')`).run();
+    this.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = 'cancelled', delivery_error = ?
+      WHERE delivery_status IN ('queued','waiting_idle','waiting_draft_shield')`).run(STOPPED_HANDOFF);
     this.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = 'unconfirmed', delivered_at = NULL, write_pending = 0,
-      delivery_error = 'Delivery interrupted. Check pane history before resending.'
-      WHERE delivery_status = 'writing' OR (delivery_status = 'delivered' AND write_pending = 1)`).run();
+      delivery_error = ?
+      WHERE delivery_status = 'writing' OR (delivery_status = 'delivered' AND write_pending = 1)`).run(INTERRUPTED_HANDOFF);
   }
 
   loadOperation<T>(key: string): T | undefined {

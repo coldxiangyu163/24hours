@@ -344,6 +344,41 @@ describe('NewTaskModal', () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it.each([false, true])('saves tasks without injecting generated prose into a running shell (batch %s)', async batch => {
+    const team = makeWorkspace('shell-only', ['dev', 'advisor']);
+    for (const p of team.panes) p.adapterId = 'shell';
+    await act(() => activate(team));
+    await openModal();
+    expect(submit().textContent).toContain('Save to Inbox');
+    expect(byId('new-task-delivery-notice').textContent).toContain('Shell');
+    await fill(description(), batch ? 'First note\nSecond note' : 'First note');
+    if (batch) {
+      await click(byId('new-task-batch-preview-toggle'));
+      expect(byId<HTMLSelectElement>('batch-task-dispatch-select').options).toHaveLength(1);
+      await click(byId('batch-task-submit'));
+    } else await enter(description(), { ctrlKey: true });
+    expect(apiClient.createTask).toHaveBeenCalledTimes(batch ? 2 : 1);
+    for (const [, payload] of vi.mocked(apiClient.createTask).mock.calls) expect(payload.status).toBe('inbox');
+    expect(handoffTask).not.toHaveBeenCalled();
+  });
+
+  it('offers an agent instead of a shell for both Advisor intake and direct Dev assignments', async () => {
+    const team = makeWorkspace('mixed', ['advisor', 'dev', 'dev']);
+    team.panes[0]!.adapterId = team.panes[1]!.adapterId = 'shell';
+    const developer = team.panes[2]!;
+    developer.id = 'agent-dev';
+    developer.name = 'Agent Dev';
+    await act(() => activate(team));
+    await openModal();
+    await openMoreOptions();
+    expect(submit().textContent).toContain('Agent Dev');
+    expect(container.querySelector('[data-testid="new-task-route-advisor"]')).toBeNull();
+    expect(container.querySelector('[data-testid="new-task-recipient"]')).toBeNull();
+    await fill(description(), 'A task for the actual developer');
+    await click(submit());
+    expect(handoffTask).toHaveBeenCalledExactlyOnceWith('created-1', expect.objectContaining({ toPaneId: developer.id }), team.id);
+  });
+
   it('defaults to Dev dispatch in Dev-only workspaces and saves directly to Inbox via independent Save to Inbox button', async () => {
     const devOnly = makeWorkspace('workspace-dev-only', ['dev']);
     await act(() => activate(devOnly));

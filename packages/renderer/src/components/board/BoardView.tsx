@@ -41,7 +41,7 @@ import { useI18n, type Locale, type TranslationKey, type TranslationParams } fro
 import { useAppStore, type BoardSourceFilter, type BoardStatusFilter } from '../../store/appStore';
 import { apiClient } from '../../api/client';
 import { orderPanesByWorkspace } from '../../utils/attention';
-import { dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
+import { canReceiveTaskPrompt, dispatchPolicy, isPendingDelivery } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import {
   formatRelativeTime,
@@ -844,14 +844,16 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
 
   if (!activeWorkspace) return null;
 
-  const devPane = activeWorkspace.panes.find((p) => p.role === 'dev');
-  const reviewPanes = activeWorkspace.panes.filter((p) => p.role === 'review');
+  const agents = activeWorkspace.panes.filter(canReceiveTaskPrompt);
+  const devPane = agents.find(p => p.role === 'dev');
+  const reviewPanes = agents.filter(p => p.role === 'review');
   const reviewPane = reviewPanes[0];
-  const advisorPane = activeWorkspace.panes.find((p) => p.role === 'advisor');
+  const advisorPane = agents.find(p => p.role === 'advisor');
+  const hasAdvisor = activeWorkspace.panes.some(p => p.role === 'advisor');
   // Unified intake entrypoint: prefer Advisor when configured; fall back to Dev otherwise.
   const intakePane = advisorPane ?? devPane;
   // Keep Advisor intake separate from the developer linked to an inbox card.
-  const intakeFor = (task: Task) => activeWorkspace.panes.find(pane =>
+  const intakeFor = (task: Task) => agents.find(pane =>
     pane.id === task.assignedPaneId && pane.role === intakePane?.role) ?? intakePane;
   const ownsBoardSession = () =>
     boardSession.active && useAppStore.getState().activeWorkspaceId === boardSession.workspaceId;
@@ -1875,7 +1877,7 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                         dispatchTargetName={intakeFor(task)?.name}
                         dispatchTargetId={intakeFor(task)?.id}
                         hasReviewPane={Boolean(reviewPane)}
-                        hasAdvisorPane={Boolean(advisorPane)}
+                        hasAdvisorPane={hasAdvisor}
                         onClick={stableCardClick}
                         onDragStart={stableCardDragStart}
                         onDragEnd={stableCardDragEnd}
@@ -1958,16 +1960,16 @@ export function BoardView({ newTaskModalOpen, onNewTask, onOpenDigest }: BoardVi
                                   <button
                                     type="button"
                                     data-testid={`task-quick-dispatch-${pt.id}`}
-                                    disabled={!recipient || pending}
+                                    disabled={pending}
                                     aria-busy={pending}
-                                    onClick={() => handleQuickDispatch(pt)}
+                                    onClick={() => recipient ? handleQuickDispatch(pt) : setSelectedTaskId(pt.id)}
                                     className="focus-ring inline-flex min-h-5 max-w-full items-center gap-1 pointer-coarse:min-h-9 rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 px-1.5 py-0.5 text-left text-[0.625rem] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)] disabled:opacity-45"
                                   >
                                     <Send className="h-2.5 w-2.5 shrink-0 text-[var(--accent-fg)]" />
                                     <span className="[overflow-wrap:anywhere]">
                                       {pending
                                         ? t('board.card.handoffPending')
-                                        : recipient ? t('board.card.dispatchTo', { name: recipient.name }) : t('board.card.dispatch')}
+                                        : recipient ? t('board.card.dispatchTo', { name: recipient.name }) : t('board.delivery.manual')}
                                     </span>
                                   </button>
                                   <button

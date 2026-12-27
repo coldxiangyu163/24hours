@@ -192,6 +192,25 @@ function createMockPtyFixture(options?: {
 }
 
 describe('Interactive shell dispatch', () => {
+  it.each([
+    ['linux', '/bin/bash'], ['darwin', '/bin/zsh'], ['win32', 'pwsh.exe'], ['win32', 'cmd.exe'],
+  ] as const)('keeps generated prompts out of %s %s while allowing direct terminal input', (platform, command) => {
+    const fx = createMockPtyFixture({ platform, adapterId: 'shell' });
+    try {
+      fx.session.interactiveShell = interactiveShell(command, []);
+      fx.session.commandPrompt = Boolean(fx.session.interactiveShell);
+      const input = { workspaceId: fx.workspace.id, paneId: fx.pane.id, handoffId: 'prompt',
+        text: 'Please inspect the latest draft', generatedPrompt: true, onUpdate: vi.fn() };
+      expect(fx.ptyManager.sendAutomatedMessage(input)).toMatchObject({
+        deliveryStatus: 'failed', deliveryError: expect.stringContaining('shell commands'),
+      });
+      expect(fx.writes).toEqual([]);
+      expect(fx.ptyManager.sendAutomatedMessage({ ...input, generatedPrompt: false, handoffId: 'manual',
+        text: 'manual input', submit: false }).deliveryStatus).toBe('delivered');
+      expect(fx.writes.join('')).toContain('manual input');
+    } finally { fx.close(); }
+  });
+
   it('distinguishes interactive shells from command runners and uses their directory syntax', () => {
     for (const [command, kind, syntax, check] of [
       ['C:\\Windows\\powershell.exe', 'powershell', 'Set-Location -LiteralPath', '$PWD.ProviderPath -ceq'], ['pwsh', 'powershell', '$env:TASK', '$PWD.ProviderPath -ceq'],

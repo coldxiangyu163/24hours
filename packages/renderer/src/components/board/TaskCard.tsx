@@ -26,6 +26,7 @@ import {
   getTaskExternalPr,
   isExternalPrTask,
   isWithdrawn,
+  preferredPaneForRole,
   resolveEffectiveReviewMode,
   type MergePreview,
   type PaneConfig,
@@ -39,7 +40,7 @@ import {
 } from '@24hours/shared';
 import { apiClient } from '../../api/client';
 import { useI18n, type Locale, type TranslationKey, type TranslationParams } from '../../i18n';
-import { deliveryLabel, deliveryNeedsAttention, isPendingAssignment, isPendingDelivery, type Delivery } from '../../utils/deliveries';
+import { canReceiveTaskPrompt, deliveryProblem, deliveryLabel, deliveryNeedsAttention, isPendingAssignment, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { pendingRequirements } from '../../utils/taskFeedback';
 import { isTaskEscalated } from '../../utils/briefing';
 import {
@@ -108,12 +109,14 @@ export function resolveTaskTargetPane(
     if (direct && (!externalPr || direct.role === 'review' || direct.role === 'advisor')) return direct;
   }
 
-  const findRole = (role: PaneRole) => panes.find((p) => p.role === role) ?? null;
+  const findRole = (role: PaneRole) => preferredPaneForRole(panes, role) ?? null;
   if (externalPr) return findRole('advisor') ?? findRole('review');
 
   switch (task.status) {
     case 'inbox':
-      return findRole('advisor') ?? findRole('dev') ?? panes[0] ?? null;
+      return panes.find(p => p.role === 'advisor' && canReceiveTaskPrompt(p))
+        ?? panes.find(p => p.role === 'dev' && canReceiveTaskPrompt(p))
+        ?? findRole('advisor') ?? findRole('dev') ?? panes[0] ?? null;
     case 'review':
       return findRole('review') ?? findRole('dev') ?? panes[0] ?? null;
     case 'ready':
@@ -687,6 +690,9 @@ export const TaskCard = memo(function TaskCard({
   const showQuickDispatch = !awaitingDispatch && !externalPr && task.status === 'inbox' && Boolean(onQuickDispatch);
   const showQuickReview = !awaitingDispatch && delivery?.kind !== 'assign' && !externalPr &&
     task.status === 'active' && Boolean(onQuickReview);
+  const manualAction = (showQuickDispatch && !hasDevPane && panes.some(p =>
+    (p.role === 'dev' || p.role === 'advisor') && !canReceiveTaskPrompt(p))) ||
+    (showQuickReview && panes.some(p => p.role === 'review' && !canReceiveTaskPrompt(p)));
   const showQuickAdvisor = !externalPr && isReview && escalated && hasAdvisorPane && Boolean(onQuickAdvisor);
   const showQuickVerdict = !firstRequirement && !externalPr && isReview && !showQuickAdvisor && Boolean(onQuickVerdict);
   const showQuickMerge = !externalPr && isReady && Boolean(onOpenMergeGate);
@@ -1034,7 +1040,7 @@ export const TaskCard = memo(function TaskCard({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               {delivery && (
                 <button type="button" data-testid={`task-delivery-${task.id}`}
-                  title={isWithdrawn(delivery) ? t('queue.withdrawn') : delivery.deliveryError || undefined}
+                  title={isWithdrawn(delivery) ? t('queue.withdrawn') : deliveryProblem(delivery, locale)}
                   onClick={event => {
                     event.stopPropagation();
                     if (deliveryPane && isPendingDelivery(delivery) && onJumpToPane) onJumpToPane(deliveryPane.id);
@@ -1050,7 +1056,14 @@ export const TaskCard = memo(function TaskCard({
                 </button>
               )}
               <div className="flex min-w-0 max-w-full grow items-center gap-1 empty:hidden">
-                {showQuickDispatch && (
+                {manualAction && (
+                  <button type="button" data-testid={`task-manual-${task.id}`}
+                    onClick={e => { e.stopPropagation(); onClick(task.id); }} className={routineGhostCtaClass}>
+                    <ClipboardCheck className="size-3 shrink-0 text-[var(--accent-fg)]" aria-hidden />
+                    <span>{t('board.delivery.manual')}</span>
+                  </button>
+                )}
+                {showQuickDispatch && !manualAction && (
                   <button
                     type="button"
                     data-testid={`task-quick-dispatch-${task.id}`}
@@ -1076,7 +1089,7 @@ export const TaskCard = memo(function TaskCard({
                   </button>
                 )}
 
-                {showQuickReview && (
+                {showQuickReview && !manualAction && (
                   <button
                     type="button"
                     data-testid={`task-quick-review-${task.id}`}

@@ -13,7 +13,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { isPendingDelivery, isWithdrawn } from '@24hours/shared';
+import { isPendingDelivery } from '@24hours/shared';
 import { TaskAttentionButton } from '../common/TaskAttentionButton';
 import { useI18n } from '../../i18n';
 import {
@@ -28,7 +28,7 @@ import {
   useAppStore,
 } from '../../store/appStore';
 import { orderPanesByWorkspace, pickNextCyclingPaneId } from '../../utils/attention';
-import { deliveryLabel } from '../../utils/deliveries';
+import { deliveryLabel, deliveryProblem } from '../../utils/deliveries';
 import { computeMorningBriefingStats } from '../../utils/briefing';
 import { syncState } from '../../store/syncRuntime';
 import {
@@ -293,7 +293,7 @@ export function QuickHandoffBar({
                   const targetPane = panes.find((p) => p.id === h.toPaneId);
                   const targetName = targetPane?.name ?? getRoleLabel(h.toRole, locale);
                   const deliveryMeta = HANDOFF_DELIVERY_META[h.deliveryStatus];
-                  const errorText = isWithdrawn(h) ? null : h.deliveryError || h.error;
+                  const errorText = deliveryProblem(h, locale);
                   const isErrorExpanded = expandedErrorIds.has(h.id);
                   const isItemExpanded = expandedItemIds.has(h.id);
                   const linkedTask = isItemExpanded && h.taskId

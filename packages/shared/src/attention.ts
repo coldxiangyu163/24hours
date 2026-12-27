@@ -1,5 +1,5 @@
 import { isExternalPrTask, isLocalTaskReadyForMerge } from './externalPr.js';
-import type { PaneRuntimeState, Task } from './types/domain.js';
+import type { PaneConfig, PaneRole, PaneRuntimeState, Task } from './types/domain.js';
 import type { WorkspaceAttentionItem, WorkspaceRecoveryResponse } from './types/api.js';
 import { getUnresolvedUserRequirementFeedback, type UserFeedbackEntry } from './userFeedback.js';
 import { shouldEscalateReview } from './validation.js';
@@ -23,6 +23,22 @@ export function pendingRequirements(task: Task): UserFeedbackEntry[] {
 }
 
 export type Delivery = WorkspaceRecoveryResponse['deliveries'][number];
+
+// An idle Shell pane may be waiting for a command. Roles alone do not
+// establish that a process understands generated task instructions.
+export function canReceiveTaskPrompt(pane: Pick<PaneConfig, 'adapterId'>) {
+  return pane.adapterId !== 'shell';
+}
+
+/** Prefer an agent for a role. Keep the manual terminal as a navigation and
+ * verdict target when there is no agent configured for that role. */
+export function preferredPaneForRole(panes: readonly PaneConfig[], role: PaneRole) {
+  return panes.find(p => p.role === role && canReceiveTaskPrompt(p)) ?? panes.find(p => p.role === role);
+}
+
+export const SHELL_PROMPT_REJECTED = 'This terminal accepts shell commands. Select an agent to receive generated instructions.';
+export const INTERRUPTED_HANDOFF = 'Delivery interrupted. Check pane history before resending.';
+export const STOPPED_HANDOFF = 'Stopped before delivery on daemon restart.';
 
 /** Retain the existing cancelled receipt format for older clients. */
 export const HANDOFF_WITHDRAWN_REASON = 'Withdrawn by the user before delivery.';

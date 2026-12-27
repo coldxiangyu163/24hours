@@ -39,6 +39,7 @@ import {
   resolveEffectiveReviewMode,
   isOutstandingDelivery,
   isWithdrawn,
+  preferredPaneForRole,
   shouldEscalateReview,
   type HandoffEvent,
   type PaneRole,
@@ -64,7 +65,7 @@ import { applyReceiptUpdate, syncState, newerHandoff, mergeTaskUpdate } from '..
 import type { PendingMerge } from '@24hours/shared';
 import { BackToInbox } from '../common/BackToInbox';
 import { RecoveryActions } from '../common/WorkspaceRecovery';
-import { deliveryLabel, dispatchNotice, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
+import { canReceiveTaskPrompt, deliveryProblem, deliveryLabel, dispatchNotice, dispatchPolicy, isPendingAssignment, isPendingDelivery, latestDeliveries, type Delivery } from '../../utils/deliveries';
 import { isTaskEscalated } from '../../utils/briefing';
 import { isCandidateReady } from '../../utils/taskFeedback';
 import {
@@ -196,12 +197,12 @@ export function resolveReviewSubmitRouting(params: {
   const reviewMode = resolveEffectiveReviewMode(workspace.reviewMode, task);
   const reviewPanes = workspace.panes.filter((p) => p.role === 'review');
   const selectedReviewer = workspace.panes.find((p) => p.id === reviewerPaneId);
-  const advisorPane = workspace.panes.find((p) => p.role === 'advisor');
+  const advisorPane = preferredPaneForRole(workspace.panes, 'advisor');
   const assignedPane = workspace.panes.find((p) => p.id === task.assignedPaneId);
   const devPane =
     assignedPane?.role === 'dev'
       ? assignedPane
-      : workspace.panes.find((p) => p.role === 'dev');
+      : preferredPaneForRole(workspace.panes, 'dev');
 
   const routesToAdvisorSynthesis =
     reviewMode === 'advisor_synthesizes' &&
@@ -215,7 +216,7 @@ export function resolveReviewSubmitRouting(params: {
     decision === 'changes_requested' && shouldEscalateReview(nextRound, maxRounds);
 
   const notifyPaneId =
-    decision === 'changes_requested' && !routesToAdvisorSynthesis && devPane
+    decision === 'changes_requested' && !routesToAdvisorSynthesis && devPane && canReceiveTaskPrompt(devPane)
       ? devPane.id
       : undefined;
 
@@ -236,6 +237,8 @@ export function resolveReviewSubmitRouting(params: {
       hintText = translate(locale, 'board.drawer.routing.toAdvisorSynthesis', {
         advisor: advisorPane.name,
       });
+    } else if (devPane && !canReceiveTaskPrompt(devPane)) {
+      hintText = translate(locale, 'board.delivery.shellFeedback');
     } else if (devPane) {
       hintText = translate(locale, 'board.drawer.routing.toDevPane', {
         dev: devPane.name,
@@ -505,7 +508,12 @@ export function TaskDetailDrawer({
   const { copied: copiedTaskId, copy: copyTaskId } = useCopyFeedback(2000);
 
   const panes = activeWorkspace?.panes ?? [];
-  const devPanes = panes.filter(p => p.role === 'dev');
+  const agents = panes.filter(canReceiveTaskPrompt);
+  const devPanes = agents.filter(p => p.role === 'dev');
+  const manualDev = !devPanes.length && panes.some(p => !canReceiveTaskPrompt(p) && (p.role === 'dev' || p.role === 'advisor'));
+  const instructions = description.trim().split(/\r?\n/, 1)[0] === title.trim() ? description.trim()
+    : [title.trim(), description.trim()].filter(Boolean).join('\n\n');
+  const manualReview = panes.some(p => p.role === 'review' && !canReceiveTaskPrompt(p));
   const devPane = devPanes.find(p => p.id === task.assignedPaneId) ?? devPanes[0];
   const runtimes = useAppStore(s => s.panes);
   const [dispatchChoice, setDispatchChoice] = useState<Recipient | null>(null);
@@ -514,9 +522,9 @@ export function TaskDetailDrawer({
     ? { blocked: true, hint: t('board.delivery.recipientChanged') }
     : dispatchNotice(dispatchPane, runtimes, locale);
   useEffect(() => setDispatchChoice(null), [task.id, task.assignedPaneId]);
-  const reviewPanes = panes.filter((p) => p.role === 'review');
+  const reviewPanes = agents.filter(p => p.role === 'review');
   const reviewPane = reviewPanes[0];
-  const advisorPane = panes.find((p) => p.role === 'advisor');
+  const advisorPane = preferredPaneForRole(panes, 'advisor');
   const assignedPane = panes.find((p) => p.id === task.assignedPaneId) ?? null;
   const headerTargetPane = resolveTaskTargetPane(task, panes);
 
@@ -608,7 +616,7 @@ export function TaskDetailDrawer({
 
   useEffect(() => {
     if (!panes.some((pane) => pane.id === reviewerPaneId)) {
-      const preferred = reviewPane ?? advisorPane ?? panes[0];
+      const preferred = reviewPane ?? panes.find(p => p.role === 'review') ?? advisorPane ?? panes[0];
       setReviewerPaneId(preferred?.id ?? '');
     }
   }, [reviewerPaneId, reviewPane, advisorPane, panes]);
@@ -779,7 +787,7 @@ export function TaskDetailDrawer({
         escalated: h.escalatedToAdvisor,
         positive: h.kind === 'review_approved',
         deliveryStatus: h.deliveryStatus,
-        deliveryError: isWithdrawn(h) ? undefined : h.deliveryError || h.error || undefined,
+        deliveryError: deliveryProblem(h, locale),
         receiptLabel: deliveryLabel(h, undefined, locale),
         checkId: h.deliveryStatus === 'unconfirmed' && h.deliveryVersion !== undefined ? h.id : undefined,
       })),
@@ -936,7 +944,7 @@ export function TaskDetailDrawer({
   };
 
   const handleAskAdvisor = async () => {
-    if (!advisorPane || dispatching || escalationPending) return;
+    if (!advisorPane || !canReceiveTaskPrompt(advisorPane) || dispatching || escalationPending) return;
     setDispatching(true);
     try {
       const text =
@@ -1101,6 +1109,14 @@ export function TaskDetailDrawer({
     isPrimary: boolean,
   ) => {
     const btnClass = isPrimary ? primaryBtnClass : secondaryBtnClass;
+    if ((actionKey === 'dispatch' && manualDev) || (actionKey === 'review' && manualReview && !reviewPane)) {
+      return (
+        <CopyButton key={actionKey} variant={isPrimary ? 'primary' : 'secondary'} size="sm"
+          data-testid={actionKey === 'dispatch' ? 'manual-copy-task' : 'manual-copy-review'}
+          text={instructions}
+          label={t('board.delivery.manualCopy')} />
+      );
+    }
     switch (actionKey) {
       case 'merge':
         return (
@@ -1773,16 +1789,16 @@ export function TaskDetailDrawer({
                     data-testid="task-dispatch-dev-reason"
                     className="text-xs text-[var(--text-muted)]"
                   >
-                    {t('board.drawer.action.noDevPane')}
+                    {t(manualDev ? 'board.delivery.manualDetail' : 'board.drawer.action.noDevPane')}
                   </span>
                 )}
 
-                {primaryActionKey === 'review' && !reviewPane && (
+                {primaryActionKey === 'review' && (!reviewPane || manualReview) && (
                   <span
                     data-testid="task-handoff-review-reason"
                     className="text-xs text-[var(--text-muted)]"
                   >
-                    {t('board.drawer.action.noReviewPane')}
+                    {t(manualReview ? 'board.delivery.shellReview' : 'board.drawer.action.noReviewPane')}
                   </span>
                 )}
 
@@ -1831,12 +1847,15 @@ export function TaskDetailDrawer({
                     rows={2}
                     value={advisorPrompt}
                     onChange={(e) => setAdvisorPrompt(e.target.value)}
-                    placeholder={t('board.drawer.advisor.placeholder', {
-                      name: advisorPane.name,
-                    })}
+                    placeholder={canReceiveTaskPrompt(advisorPane)
+                      ? t('board.drawer.advisor.placeholder', { name: advisorPane.name })
+                      : t('board.delivery.advisorQuestion')}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {!canReceiveTaskPrompt(advisorPane) && (
+                      <p className="mr-auto text-xs text-[var(--text-secondary)]">{t('board.delivery.manualAdvisor')}</p>
+                    )}
                     <button
                       type="button"
                       onClick={() => { setAdvisorPrompt(''); setAdvisorPromptOpen(false); }}
@@ -1844,7 +1863,10 @@ export function TaskDetailDrawer({
                     >
                       {t('common.cancel')}
                     </button>
-                    <button
+                    {!canReceiveTaskPrompt(advisorPane) ? (
+                      <CopyButton text={advisorPrompt.trim()} disabled={!advisorPrompt.trim()} variant="primary"
+                        label={t('board.delivery.copyQuestion')} data-testid="manual-copy-advisor" />
+                    ) : <button
                       type="button"
                       data-testid="confirm-ask-advisor"
                       disabled={dispatching || escalationPending}
@@ -1852,7 +1874,7 @@ export function TaskDetailDrawer({
                       className="h-7 rounded-md bg-[var(--accent)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
                     >
                       {t('board.drawer.advisor.send')}
-                    </button>
+                    </button>}
                   </div>
                 </div>
               )}

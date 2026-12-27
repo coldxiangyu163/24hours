@@ -18,6 +18,7 @@ import {
   BRACKETED_PASTE,
   DEFAULT_PTY_COLS,
   DEFAULT_PTY_ROWS,
+  SHELL_PROMPT_REJECTED,
   HOOK_ENV_VARS,
   assessSpawnCarrier,
   formatBlockedPaneDeliveryError,
@@ -288,6 +289,7 @@ const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
 export const RESIZE_REDRAW_GRACE_MS = 600;
 
 interface PendingDelivery {
+  generatedPrompt?: boolean;
   handoffId: string;
   paneId: string;
   workspaceId: string;
@@ -394,6 +396,7 @@ interface PaneSession {
   removing?: boolean;
   lastAdapter?: string;
   interactiveShell?: InteractiveShell;
+  commandPrompt?: boolean;
   aligned?: PendingDelivery;
   shellDraft: ShellDraft;
   alignment?: { pending: PendingDelivery; marker: string; tail: string; timer: NodeJS.Timeout };
@@ -2564,7 +2567,9 @@ export class PtyManager {
     }
 
     session.lastAdapter = pane.adapterId;
-    session.interactiveShell = pane.adapterId === 'shell' ? interactiveShell(spawnSpec.command, spawnSpec.args) : undefined;
+    const shell = interactiveShell(spawnSpec.command, spawnSpec.args);
+    session.interactiveShell = pane.adapterId === 'shell' ? shell : undefined;
+    session.commandPrompt = Boolean(shell) || (pane.adapterId === 'shell' && !pane.command?.trim());
     session.aligned = undefined;
     session.shellDraft = new ShellDraft();
     session.captureTail = '';
@@ -3782,6 +3787,7 @@ export class PtyManager {
 
     const session = this.getOrCreateSession(pane);
     const pending: PendingDelivery = {
+      generatedPrompt: opts.generatedPrompt,
       handoffId: opts.handoffId,
       paneId: opts.paneId,
       workspaceId: opts.workspaceId,
@@ -4094,6 +4100,9 @@ export class PtyManager {
     // particular, never send an agent prompt to a replacement shell.
     if (pending.recipient.adapterId !== session.state.adapterId || pending.recipient.role !== session.state.role) {
       return 'The receiving client or role changed before delivery. Check the recipient and resend.';
+    }
+    if (pending.generatedPrompt && session.commandPrompt) {
+      return SHELL_PROMPT_REJECTED;
     }
     const context = pending.taskContext;
     if (!context || !pending.taskId) return;
@@ -5243,6 +5252,7 @@ export class PtyManager {
     }
 
     const fallbackPending: PendingDelivery = {
+      generatedPrompt: true,
       handoffId: original.handoffId,
       paneId: original.paneId,
       workspaceId: original.workspaceId,

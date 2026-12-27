@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n';
 import { applyReceiptUpdate } from '../../store/syncRuntime';
 import { useAppStore } from '../../store/appStore';
 import { formatDurationMs, formatRelativeTime, getHandoffKindLabel, getPaneStatusLabel } from '../../utils/format';
-import { deliveryLabel, unresolvedDeliveries } from '../../utils/deliveries';
+import { deliveryLabel, deliveryProblem, unresolvedDeliveries } from '../../utils/deliveries';
 
 export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTask, onRetryReview, onCheck }: WorkspaceRecoveryResponse & {
   workspaceId: string;
@@ -30,7 +30,7 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
       ))}
       {deliveries.map(h => {
         const pane = panes?.find(p => p.id === h.toPaneId);
-        const idleTimeout = h.deliveryError === `Timed out waiting for pane ${h.toPaneId} to become idle`;
+        const problem = deliveryProblem(h, locale);
         return (
           <li key={h.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <div className="min-w-0 flex-1 basis-36">
@@ -57,9 +57,9 @@ export function RecoveryActions({ workspaceId, merges, deliveries, onPane, onTas
             )}
             {onPane ? pane && <button type="button" className={action} onClick={() => onPane(pane.id)}>{t('recovery.openPane')}</button>
               : h.taskId && <button type="button" className={action} onClick={() => onTask(h.taskId!)}>{t('recovery.openTask')}</button>}
-            {h.deliveryError && !isWithdrawn(h) && !(onCheck && h.deliveryStatus === 'unconfirmed') && (
-              <p className="w-full text-[0.6875rem] text-[var(--text-secondary)]" title={h.deliveryError}>
-                {idleTimeout ? t('board.delivery.timedOut') : h.deliveryError}
+            {problem && !(onCheck && h.deliveryStatus === 'unconfirmed') && (
+              <p className="w-full text-[0.6875rem] text-[var(--text-secondary)]" title={problem}>
+                {problem}
               </p>
             )}
           </li>

@@ -666,7 +666,7 @@ export function NewTaskModal({ open, onClose }: NewTaskModalProps) {
                     )}
                     {effectiveDispatchTarget !== 'none' && (
                       <div className="mt-2 empty:hidden">
-                        <DispatchRecipient testId="new-task-recipient" candidates={selectedWorkspace?.panes.filter(p => p.role === effectiveDispatchTarget) ?? []}
+                        <DispatchRecipient testId="new-task-recipient" candidates={plan.candidates}
                           selected={missing ? undefined : target} runtimes={runtimes} disabled={submitting}
                           onSelect={pane => selectRoute(effectiveDispatchTarget, pane)} />
                       </div>

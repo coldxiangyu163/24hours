@@ -180,6 +180,8 @@ export interface DeliveryUnacknowledgedInfo {
 }
 
 export interface AutomatedSendOptions {
+  /** Generated instructions must not be executed by a command interpreter. */
+  generatedPrompt?: boolean;
   workspaceId: string;
   paneId: string;
   handoffId: string;

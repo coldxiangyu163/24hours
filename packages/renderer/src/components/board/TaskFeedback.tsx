@@ -3,7 +3,6 @@ import { CheckCircle2, ChevronDown, MessageSquarePlus, Send } from 'lucide-react
 import {
   getTaskUserFeedback,
   isExternalPrTask,
-  isWithdrawn,
   type HandoffEvent,
   type Task,
   type UserFeedbackEntry,
@@ -17,7 +16,7 @@ import { formatExactTimestamp, formatRelativeTime, getPaneStatusLabel, shortSha 
 import { CopyButton } from '../common/CopyButton';
 import { matchesRecipient, type Recipient } from './DispatchRecipient';
 import { runTaskHandoff, usePendingTaskHandoffs } from './pendingTaskHandoffs';
-import { deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
+import { canReceiveTaskPrompt, deliveryProblem, deliveryLabel, dispatchPolicy, isPendingDelivery, type Delivery } from '../../utils/deliveries';
 import { feedbackState } from '../../utils/taskFeedback';
 
 interface ResolutionDraft {
@@ -180,7 +179,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   const sendPaneMessage = useAppStore(s => s.sendPaneMessage);
   const sending = usePendingTaskHandoffs(s => s.has(task.id));
   // Free-form feedback is for agent CLIs. Never submit it to a plain shell.
-  const targets = workspace?.panes.filter(p => (p.role === 'dev' || p.role === 'advisor') && p.adapterId !== 'shell') ?? [];
+  const targets = workspace?.panes.filter(p => (p.role === 'dev' || p.role === 'advisor') && canReceiveTaskPrompt(p)) ?? [];
   const { choice, setChoice } = editor;
   const target = choice ? targets.find(p => matchesRecipient(p, choice)) :
     targets.find(p => p.id === task.assignedPaneId) ?? targets.find(p => p.role === 'advisor') ?? targets[0];
@@ -188,6 +187,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
   const updates = useAppStore(s => s.receiptUpdates);
   const activeReceipt = useAppStore(s => receipt && s.handoffs.find(h => h.id === receipt.id)) ?? receipt;
   const latest = activeReceipt && applyReceiptUpdate(activeReceipt, updates);
+  const problem = latest && deliveryProblem(latest, locale);
   const waiting = pendingNotes.some(note => note.toPaneId === target?.id) ||
     (latest && latest.toPaneId === target?.id && isPendingDelivery(latest));
   const blocked = pane?.status === 'blocked' || pane?.status === 'waiting_input';
@@ -245,7 +245,7 @@ function FeedbackDelivery({ editor, pendingNotes }: { editor: Editor; pendingNot
       {latest && !pendingNotes.some(note => note.id === latest.id) && <p role="status" data-testid="feedback-delivery">
         {workspace?.panes.find(p => p.id === latest.toPaneId)?.name ?? latest.toPaneId}
         {' · '}{deliveryLabel(latest, undefined, locale)} · <FeedbackTime iso={latest.createdAt} />
-        {latest.deliveryError && !isWithdrawn(latest) && <span className="block text-rose-700 dark:text-rose-300">{latest.deliveryError}</span>}
+        {problem && <span className="block text-rose-700 dark:text-rose-300">{problem}</span>}
       </p>}
     </div>
   );

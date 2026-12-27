@@ -1214,6 +1214,28 @@ describe('cross-workspace alerts bell, dual-review dispatch/progress, and MergeG
     expect(activity.textContent?.match(/Inspect branch/g)).toHaveLength(1);
   });
 
+  it('keeps a Shell advisor available for a question draft without sending it to a command prompt', async () => {
+    const workspace = makeWorkspace(source.id, true);
+    workspace.panes[0]!.adapterId = 'shell';
+    const task = { ...makeTask('manual-help', source.id, 'review'), reviewRound: 2 };
+    const send = vi.spyOn(apiClient, 'handoffTask');
+    await act(() => useAppStore.setState({ activeWorkspace: workspace, workspaces: [workspace], tasks: [task] }));
+    await click('task-quick-advisor-' + task.id);
+    expect(query('confirm-ask-advisor')).toBeNull();
+    expect(byId<HTMLButtonElement>('manual-copy-advisor').disabled).toBe(true);
+    const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="' + translate('en', 'board.drawer.action.askAdvisor') + '"]')!;
+    await act(() => {
+      Reflect.set(Object.getPrototypeOf(input), 'value', 'Which result should we keep?', input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(byId<HTMLButtonElement>('manual-copy-advisor').disabled).toBe(false);
+    await click('drawer-tab-activity');
+    await click('drawer-tab-overview');
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="' + translate('en', 'board.drawer.action.askAdvisor') + '"]')?.value)
+      .toBe('Which result should we keep?');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('checks only the inspected receipt, verifies a lost reply and undoes it from earlier activity', async () => {
     const old = { id: 'old', workspaceId: source.id, taskId: inboxTask.id, toPaneId: 'dev', toRole: 'dev',
       kind: 'assign', createdAt: timestamp, deliveryStatus: 'unconfirmed', deliveryVersion: 1,

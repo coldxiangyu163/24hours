@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { Task, TransferTaskRequest, WorkspaceConfig } from '@24hours/shared';
+import { canReceiveTaskPrompt } from '../../utils/deliveries';
 import { ApiClientError } from '../../api/client';
 import { useI18n, type TranslationKey } from '../../i18n';
 import { ModalShell } from '../common/ModalShell';
@@ -42,7 +43,8 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
   const selectId = `${id}-workspace`;
   const advisorHintId = `${id}-advisor-hint`;
   const target = targets.find((workspace) => workspace.id === targetWorkspaceId);
-  const hasAdvisor = target?.panes.some((pane) => pane.role === 'advisor') ?? false;
+  const advisor = target?.panes.find(p => p.role === 'advisor' && canReceiveTaskPrompt(p));
+  const hasAdvisor = Boolean(advisor);
 
   useLayoutEffect(() => {
     if (submitting) formRef.current?.focus({ preventScroll: true });
@@ -131,7 +133,7 @@ export function TransferTaskModal({ task, targets, onTransfer, onClose }: Transf
           </label>
           {target && !hasAdvisor && (
             <p id={advisorHintId} className="mt-1 pl-6 text-xs leading-relaxed text-[var(--text-muted)]">
-              {t('board.transferTask.noAdvisor')}
+              {t(target.panes.some(p => p.role === 'advisor') ? 'board.delivery.manualShell' : 'board.transferTask.noAdvisor')}
             </p>
           )}
         </div>

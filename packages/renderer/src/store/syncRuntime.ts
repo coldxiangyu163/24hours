@@ -18,6 +18,7 @@ import {
   type WorkspaceSnapshotResponse,
   type WorkspaceTaskSummary,
 } from '@24hours/shared';
+import { deliveryProblem } from '../utils/deliveries';
 import { isCandidateReady } from '../utils/taskFeedback';
 import { apiClient, ApiClientError } from '../api/client';
 import { wsClient } from '../api/ws';
@@ -174,7 +175,7 @@ export function buildHandoffDeliveryToast(
   const escalationTitle = options?.manualEscalation
     ? translate(locale, 'toast.handoff.escalatedManual')
     : translate(locale, 'toast.handoff.escalatedCapReached');
-  const errDetail = handoff.deliveryError || handoff.error || undefined;
+  const errDetail = deliveryProblem(handoff, locale);
 
   if (handoff.writePending) {
     return {

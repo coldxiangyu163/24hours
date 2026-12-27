@@ -1,6 +1,6 @@
 import type { PaneConfig, PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
-import { dispatchNotice } from '../../utils/deliveries';
+import { canReceiveTaskPrompt, dispatchNotice } from '../../utils/deliveries';
 import { getPaneStatusLabel } from '../../utils/format';
 
 export type DispatchRole = 'advisor' | 'dev' | 'none';
@@ -20,7 +20,9 @@ export function taskDispatchPlan(
   runtimes: readonly PaneRuntimeState[],
   locale: Locale,
 ) {
-  const panes = workspace?.panes ?? [];
+  const panes = workspace?.panes.filter(canReceiveTaskPrompt) ?? [];
+  const manual = !panes.some(p => p.role === 'advisor' || p.role === 'dev') &&
+    workspace?.panes.some(p => p.role === 'advisor' || p.role === 'dev');
   const firstAdvisor = panes.find(p => p.role === 'advisor');
   const firstDev = panes.find(p => p.role === 'dev');
   const defaultDispatchTarget = firstAdvisor ? 'advisor' : firstDev ? 'dev' : 'none';
@@ -54,8 +56,9 @@ export function taskDispatchPlan(
   const activeRoute = routes[effectiveDispatchTarget];
   const notice = missing
     ? { blocked: true, hint: translate(locale, 'board.delivery.chooseAgain') }
+    : manual ? { blocked: false, hint: translate(locale, 'board.delivery.manualShell') }
     : dispatchNotice(activeRoute.pane, runtimes, locale);
-  return { advisorPane, devPane, defaultDispatchTarget, effectiveDispatchTarget, routes, activeRoute, missing, notice };
+  return { candidates: panes.filter(p => p.role === effectiveDispatchTarget), advisorPane, devPane, defaultDispatchTarget, effectiveDispatchTarget, routes, activeRoute, missing, notice };
 }
 
 export function DispatchRecipient({ candidates, selected, runtimes, onSelect, disabled, testId }: {

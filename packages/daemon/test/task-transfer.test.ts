@@ -295,6 +295,19 @@ describe('task transfer API', () => {
     expect(daemon.store.listTasks(target.id)).toEqual([]);
   });
 
+  it('transfers to the inbox without dispatching the task description to a plain shell', async () => {
+    const { daemon, source, target } = await fixture(false);
+    daemon.store.createPane(target.id, { ...terminal, name: 'Advisor', role: 'advisor' });
+    const task = daemon.store.createTask(source.id, { title: 'Save text for manual review' })!;
+    const result = await move(daemon, source.id, task.id, { targetWorkspaceId: target.id, dispatchToAdvisor: true });
+    expect(result.status).toBe(200);
+    const moved = await result.json() as TransferTaskResponse;
+    expect(moved.task.status).toBe('inbox');
+    expect(moved.task.assignedPaneId).toBeUndefined();
+    expect(moved.handoff).toBeUndefined();
+    expect(daemon.store.countHandoffs(target.id)).toBe(0);
+  });
+
   it.each(['running', 'stopped', 'missing', 'throws'] as const)('moves durably when Advisor dispatch is %s', async (state) => {
     const { root, daemon, source, target } = await fixture(state !== 'missing');
     const advisor = target.panes[0];
