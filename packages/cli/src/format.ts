@@ -1,6 +1,7 @@
 import {
   compareWorkspaceAttention,
   getTaskUserFeedback,
+  orderId,
   isWithdrawn,
   stripAnsi,
   maskSensitiveWebhookUrl,
@@ -346,6 +347,7 @@ export function formatHandoffSummary(
 
 export interface CompactTaskSummary {
   id: string;
+  deliveryOrderId?: string;
   workspaceId: string;
   seq?: number;
   title: string;
@@ -371,6 +373,7 @@ export interface CompactTaskSummary {
 }
 
 export function toCompactTask(task: Task): CompactTaskSummary {
+  const managed = orderId(task);
   const lastReviewDecision =
     task.lastReviewVerdict?.decision ??
     (task.reviewVerdicts && task.reviewVerdicts.length > 0
@@ -392,6 +395,7 @@ export function toCompactTask(task: Task): CompactTaskSummary {
     ...(task.conclusion !== undefined ? { conclusion: task.conclusion } : {}),
     reviewRound: task.reviewRound,
     maxReviewRounds: task.maxReviewRounds,
+    ...(managed ? { deliveryOrderId: managed } : {}),
     ...(lastReviewDecision !== undefined ? { lastReviewDecision } : {}),
     ...(task.verifiedSha !== undefined ? { verifiedSha: task.verifiedSha } : {}),
     ...(task.reviewedSha !== undefined ? { reviewedSha: task.reviewedSha } : {}),
@@ -416,6 +420,8 @@ export function formatTasksList(
     return 'No tasks found.';
   }
   const hasSeq = tasks.some((t) => t.seq !== undefined);
+  const external = (item: Task | CompactTaskSummary) => 'description' in item ? orderId(item) : item.deliveryOrderId;
+  const hasOrders = tasks.some(external);
   const hasConclusion = tasks.some((t) => Boolean(t.conclusion?.trim()));
   const headers = [
     ...(hasSeq ? ['#'] : []),
@@ -424,6 +430,7 @@ export function formatTasksList(
     'PRIORITY',
     'REVIEW',
     'TITLE',
+    ...(hasOrders ? ['ORDER'] : []),
     ...(hasConclusion ? ['CONCLUSION'] : []),
   ];
   const rows = tasks.map((t) => [
@@ -433,6 +440,7 @@ export function formatTasksList(
     t.priority,
     `R${t.reviewRound}/${t.maxReviewRounds}`,
     t.title,
+    ...(hasOrders ? [external(t) ?? '-'] : []),
     ...(hasConclusion ? [t.conclusion?.trim() || '-'] : []),
   ]);
   const table = renderTable(headers, rows);
@@ -452,6 +460,8 @@ export function formatTaskDetail(
     `  Status:      ${task.status}${task.archived ? ' (archived)' : ''}  |  Priority: ${task.priority}  |  Source: ${task.source}`,
     `  Review:      round ${task.reviewRound}/${task.maxReviewRounds}${task.lastReviewVerdict ? ` (last: ${task.lastReviewVerdict.decision})` : ''}`,
   ];
+  const managed = orderId(task);
+  if (managed) lines.push('  Work order:  24h orders show ' + managed + ' --json  (use the current attempt, do not reassign via handoff)');
   if (task.conclusion && task.conclusion.trim().length > 0) {
     lines.push(`  Conclusion:  ${task.conclusion.trim()}`);
   }

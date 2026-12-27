@@ -251,10 +251,22 @@ const BASE_ROLE_DEFAULT_PROMPTS = {
     'You are independent Review pane B providing a heterogeneous second opinion. Perform read-only review (do NOT modify repository files; you may run `24h` CLI and read-only git/inspection commands). Focus on security, data-loss risks, concurrency/state invariants, and architectural regressions: mark `changes_requested` ONLY for concrete in-scope blockers reachable via normal production paths (state the exact trigger path and impact). Record synthetic extreme cases or optional defensive hardening as non-blocking SHOULD/NIT, never require compatibility with earlier unmerged commits on the same branch, and record `approved` when no real blocker remains. Apply Proportional Effort: for lightweight tasks (static assets/icons, copy/i18n, docs, small style tweaks), perform a direct fast read-only check without spawning multi-subagent runs or heavyweight end-to-end replays. Record a SHA-bound verdict via `24h tasks review \'#N\' <approved|changes_requested> "..." --sha <headSha>`, then hand off your concise summary to Advisor (`24h handoff advisor "..." --task \'#N\'`).',
 } as const;
 
-export const BUILTIN_ROLE_DEFAULT_PROMPTS = {
+const PRE_ORDER_PROMPTS = {
   ...BASE_ROLE_DEFAULT_PROMPTS,
   advisor: `${BASE_ROLE_DEFAULT_PROMPTS.advisor}\n\n${EXTERNAL_PR_ADVISOR_GUIDANCE}`,
   advisor_dual: `${BASE_ROLE_DEFAULT_PROMPTS.advisor_dual}\n\n${EXTERNAL_PR_ADVISOR_GUIDANCE}`,
+} as const;
+
+const ORDER_WORKFLOW = 'For a work order (deliveryOrderId), use 24h orders show <id> --json. Follow only your assigned attempt and report via 24h orders ack, submit or review. Do not redispatch, self-assign, or use ordinary review commands for it.';
+const orderAware = (prompt: string) => prompt + '\n\n' + ORDER_WORKFLOW;
+export const BUILTIN_ROLE_DEFAULT_PROMPTS = {
+  dev: orderAware(BASE_ROLE_DEFAULT_PROMPTS.dev),
+  dev_dual: orderAware(BASE_ROLE_DEFAULT_PROMPTS.dev_dual),
+  review: orderAware(BASE_ROLE_DEFAULT_PROMPTS.review),
+  review_a: orderAware(BASE_ROLE_DEFAULT_PROMPTS.review_a),
+  review_b: orderAware(BASE_ROLE_DEFAULT_PROMPTS.review_b),
+  advisor: orderAware(BASE_ROLE_DEFAULT_PROMPTS.advisor) + '\n\n' + EXTERNAL_PR_ADVISOR_GUIDANCE,
+  advisor_dual: orderAware(BASE_ROLE_DEFAULT_PROMPTS.advisor_dual) + '\n\n' + EXTERNAL_PR_ADVISOR_GUIDANCE,
 } as const;
 
 /**
@@ -262,6 +274,11 @@ export const BUILTIN_ROLE_DEFAULT_PROMPTS = {
  * continues recognizing legacy DB rows created before prompt updates.
  */
 export const LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS = [
+  ...Object.values(PRE_ORDER_PROMPTS),
+  ...(['review', 'review_a', 'review_b', 'advisor', 'advisor_dual'] as const)
+    .map(role => PRE_ORDER_PROMPTS[role].replaceAll("'#N'", '#N')),
+  ...[BASE_ROLE_DEFAULT_PROMPTS.advisor, BASE_ROLE_DEFAULT_PROMPTS.advisor_dual]
+    .flatMap(prompt => [orderAware(prompt), orderAware(prompt).replaceAll("'#N'", '#N')]),
   // Before shell-safe task references, the shipped prompts used a bare #N.
   ...(['review', 'review_a', 'review_b', 'advisor', 'advisor_dual'] as const)
     .map(role => BUILTIN_ROLE_DEFAULT_PROMPTS[role].replaceAll("'#N'", '#N')),

@@ -97,6 +97,10 @@ describe('bounded external work orders', () => {
     const receipt = await f.show();
     expect(receipt).toMatchObject({ status: 'dispatched', accepted: false, merged: false, delivery: { status: 'queued' } });
     expect(f.store.listTasks(f.ws.id)).toHaveLength(1);
+    const summary = f.store.listTasks(f.ws.id, { compact: true })[0]!;
+    expect(summary.metadata).toEqual({ deliveryOrderId: f.order.externalId });
+    expect(summary.description).toBe('');
+    expect(f.store.getHandoff(receipt.delivery.id!)!.message).toContain('Work order: ' + f.order.externalId);
     expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(1);
     expect((await f.intake({ ...f.order, goal: 'New scope' })).status).toBe(409);
     expect((await f.intake({ ...f.order, externalId: 'other', executor: 'other' })).status).toBe(400);

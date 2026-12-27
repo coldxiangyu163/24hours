@@ -175,6 +175,8 @@ function formatTaskContextHeader(
   options?: { toRole?: PaneConfig['role']; repoPath?: string },
 ): string {
   const parts = [`Task: ${task.id}`];
+  const managed = orderId(task);
+  if (managed) parts.push('Work order: ' + managed);
   if (task.branchName) parts.push(`Branch: ${task.branchName}`);
   if (task.worktreePath) parts.push(`Worktree: ${task.worktreePath}`);
   const header = `[${parts.join(' | ')}]`;

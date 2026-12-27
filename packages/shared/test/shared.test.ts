@@ -2046,6 +2046,8 @@ describe('@24hours/shared contracts', () => {
         LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS.length,
     );
     for (const prompt of Object.values(BUILTIN_ROLE_DEFAULT_PROMPTS)) {
+      expect(prompt).toContain('24h orders show');
+      expect(prompt).toContain('deliveryOrderId');
       expect(BUILTIN_TEMPLATE_SYSTEM_PROMPTS.has(prompt.trim())).toBe(true);
     }
     for (const legacyPrompt of LEGACY_BUILTIN_ROLE_DEFAULT_PROMPTS) {

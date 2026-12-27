@@ -56,7 +56,9 @@ const compactColumns = `id, workspace_id, seq, title, conclusion, status, priori
     THEN json_object('decision', json_extract(last_review_verdict_json, '$.decision'))
     WHEN json_extract(review_verdicts_json, '$[#-1].decision') IS NOT NULL
     THEN json_object('decision', json_extract(review_verdicts_json, '$[#-1].decision'))
-  END AS last_review_verdict_json`;
+  END AS last_review_verdict_json,
+  (SELECT json_object('deliveryOrderId', o.external_id) FROM work_orders o
+    WHERE o.task_id = tasks.id AND o.workspace_id = tasks.workspace_id) AS metadata_json`;
 
 // Keep the legacy per-task vote and mergedSha fallbacks. A recent event can belong to an
 // older, archived task. Unrelated descriptions, attachments and check output are never read.

@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DaemonClient } from '../src/client.js';
-import { formatPaneStatus, formatReviewResult, formatTaskDetail, formatVerifyResult } from '../src/format.js';
+import { formatPaneStatus, formatReviewResult, formatTaskDetail, formatTasksList, toCompactTask, formatVerifyResult } from '../src/format.js';
 import {
   APP_VERSION,
   HANDOFF_WITHDRAWN_REASON,
@@ -5024,4 +5024,15 @@ it('reads seven-day evidence without treating a partial window as unattended ope
   expect(await run('--since', '10')).toBe(2);
   expect(await run('--send')).toBe(2);
   expect(paths).toEqual(['GET /api/workspaces/studio/delivery/audit?hours=168', 'GET /api/workspaces/studio/delivery/audit?hours=24']);
+});
+
+it('keeps the order reference visible to a compact reader without leaking other task metadata', () => {
+  const task = makeTask({ metadata: { deliveryOrderId: 'studio.repair', internal: 'private' } });
+  const compact = toCompactTask(task);
+  expect(compact.deliveryOrderId).toBe('studio.repair');
+  expect(JSON.stringify(compact)).not.toContain('private');
+  expect(formatTaskDetail(task)).toContain('24h orders show studio.repair --json');
+  expect(formatTasksList([compact])).toContain('studio.repair');
+  expect(formatTasksList([task])).toContain('ORDER');
+  expect(formatTasksList([makeTask()])).not.toContain('ORDER');
 });

@@ -23,6 +23,8 @@ Use the `24h` CLI to inspect and control a running `24hours` daemon (default `ht
 
 ## External work orders
 
+Check the `ORDER` column in `24h tasks list`, `deliveryOrderId` in compact JSON, or `metadata.deliveryOrderId` on the full card. `24h tasks show` prints a direct link to the receipt command. Never claim a queued order just because its card is in the inbox.
+
 An assignment containing a business ID and an attempt ID belongs to the orders workflow. This takes precedence over the ordinary handoff and review playbooks for that card. Only the designated executor works on it. Never start a parallel task, send an extra handoff, switch providers, merge or publish on the strength of a delivery notification.
 
 - External intake can use `24h orders import --file order.json -w <workspace> --json`. The `24hours.order.v1` contract pins `executor: "24hours"`, `externalId`, `goal`, the full `baseSha`, exact repository-relative `allowedPaths`, acceptance entries with `id`, `description` and a mandatory workspace `checkId`, the `developerPaneId` and distinct `reviewerPaneIds`. Reuse the same ID and contract when reconciling an interrupted intake. Changed content conflicts.
