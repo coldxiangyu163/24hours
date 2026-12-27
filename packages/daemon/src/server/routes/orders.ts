@@ -25,6 +25,9 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     return true;
   }
   if (parts[3] !== 'orders' && parts[3] !== 'plans' && parts[3] !== 'resources' && parts[3] !== 'memory') return false;
+  const invalidate = (topic: 'resources' | 'memory' | 'plans') => ctx.wsHub.broadcastWorkspace(workspace.id, {
+    type: 'delivery:updated', workspaceId: workspace.id, topic, ts: new Date().toISOString(),
+  });
   if (parts[3] === 'memory') {
     if (method === 'GET' && parts.length === 4) {
       sendJson(res, 200, await projectMemory(ctx, workspace, request.url.searchParams.get('archived') === 'true'), noStoreHeaders);
@@ -33,11 +36,15 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     if (method !== 'POST') return false;
     if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake can authorize project notes.');
     if (parts.length === 4) {
-      sendJson(res, 200, await remember(ctx, workspace, await readJsonBody(req)), noStoreHeaders);
+      const saved = await remember(ctx, workspace, await readJsonBody(req));
+      invalidate('memory');
+      sendJson(res, 200, saved, noStoreHeaders);
       return true;
     }
     if (parts.length === 6 && validOrderId(parts[4]) && (parts[5] === 'confirm' || parts[5] === 'archive')) {
-      sendJson(res, 200, await reviewNote(ctx, workspace, parts[4], parts[5], await readJsonBody(req)), noStoreHeaders);
+      const updated = await reviewNote(ctx, workspace, parts[4], parts[5], await readJsonBody(req));
+      invalidate('memory');
+      sendJson(res, 200, updated, noStoreHeaders);
       return true;
     }
     return false;
@@ -51,6 +58,7 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     if (method === 'PATCH' && parts.length === 5 && validOrderId(parts[4])) {
       if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake may update reported capacity.');
       const profile = editResource(ctx, workspace, parts[4], await readJsonBody(req));
+      invalidate('resources');
       sendJson(res, 200, { workspaceId: workspace.id, paneId: parts[4], profile }, noStoreHeaders);
       return true;
     }
@@ -78,7 +86,9 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
       return true;
     }
     if ((parts[5] === 'pause' || parts[5] === 'resume') && onlyKeys(raw, [])) {
-      sendJson(res, 200, await plan.pause(workspace, id, parts[5] === 'pause'), noStoreHeaders);
+      const receipt = await plan.pause(workspace, id, parts[5] === 'pause');
+      invalidate('plans');
+      sendJson(res, 200, receipt, noStoreHeaders);
       return true;
     }
     throw new DaemonHttpError(400, 'INVALID_PLAN_ACTION', 'Use the advertised next step and full expected base SHA.');

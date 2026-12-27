@@ -1101,7 +1101,9 @@ describe('@24hours/shared contracts', () => {
       ts,
     };
 
-    const events: WsServerEvent[] = [patrolCreated, patrolDeleted, alertUpdated];
+    const events: WsServerEvent[] = [patrolCreated, patrolDeleted, alertUpdated,
+      { type: 'delivery:updated', workspaceId: 'ws_1', topic: 'plans', ts }];
+    expect(isWsServerEvent({ type: 'delivery:updated', workspaceId: 'ws_1', topic: 'unknown', ts })).toBe(false);
     for (const ev of events) {
       expect(isWsServerEvent(ev)).toBe(true);
       expect(parseWsServerEvent(JSON.stringify(ev)).ok).toBe(true);

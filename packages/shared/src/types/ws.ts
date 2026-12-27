@@ -132,6 +132,14 @@ export type BoardUpdateReason =
   | 'task_merged'
   | 'workspace_updated';
 
+// Invalidate the workspace projection without broadcasting note contents, quota or client settings.
+export interface WsDeliveryUpdatedEvent {
+  type: 'delivery:updated';
+  workspaceId: string;
+  topic: 'plans' | 'resources' | 'memory';
+  ts: string;
+}
+
 export interface WsBoardUpdatedEvent {
   type: 'board:updated';
   workspaceId: string;
@@ -209,6 +217,7 @@ export type WsServerEvent =
   | WsPtyDataEvent
   | WsPtyStatusEvent
   | WsBoardUpdatedEvent
+  | WsDeliveryUpdatedEvent
   | WsWorkspaceUpdatedEvent
   | WsHandoffCreatedEvent
   | WsPatrolRunEvent
@@ -236,6 +245,7 @@ export const WS_SERVER_EVENT_TYPES: readonly WsServerEventType[] = [
   'pty:data',
   'pty:status',
   'board:updated',
+  'delivery:updated',
   'workspace:updated',
   'handoff:created',
   'patrol:run',

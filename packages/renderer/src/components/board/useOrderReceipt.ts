@@ -56,7 +56,15 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
       setView(v => ({ receipt: v.receipt, loading: true }));
       timer = setTimeout(load, 100);
     };
+    const paneStatus = new Map<string, string>();
     const unsubscribe = wsClient.onEvent(e => {
+      if (e.type === 'pty:status' && e.workspaceId === workspaceId) {
+        const current = e.state.activeTaskId === taskId ? e.state.status : '';
+        const previous = paneStatus.get(e.paneId);
+        paneStatus.set(e.paneId, current);
+        if (current !== previous && (current === 'idle' || current === 'done' || (!current && previous))) invalidate();
+        return;
+      }
       if (e.type === 'board:updated' && e.workspaceId === workspaceId && (e.taskId === taskId || !e.taskId) ||
           e.type === 'handoff:created' && e.workspaceId === workspaceId && e.handoff.taskId === taskId ||
           e.type === 'workspace:updated' && e.workspaceId === workspaceId) invalidate();

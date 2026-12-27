@@ -2402,6 +2402,9 @@ export function isWsServerEvent(value: unknown): value is WsServerEvent {
         isNonEmptyString(value.paneId) &&
         isRecord(value.state)
       );
+    case 'delivery:updated':
+      return isNonEmptyString(value.workspaceId) && isNonEmptyString(value.ts) &&
+        (value.topic === 'plans' || value.topic === 'resources' || value.topic === 'memory');
     case 'board:updated':
       return isNonEmptyString(value.workspaceId) && typeof value.reason === 'string';
     case 'workspace:updated': {

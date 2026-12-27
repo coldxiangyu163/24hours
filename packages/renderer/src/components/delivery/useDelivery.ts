@@ -52,7 +52,7 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
         const key = [e.state.status, e.state.pendingHandoffCount, e.state.needsRestart, e.state.stalled, e.state.draftProtectedUntil].join('/');
         if (statuses.get(e.paneId) === key) return;
         statuses.set(e.paneId, key);
-      } else if (!['board:updated', 'handoff:created', 'workspace:updated', 'patrol:run'].includes(e.type)) return;
+      } else if (!['board:updated', 'handoff:created', 'workspace:updated', 'patrol:run', 'patrol:updated', 'delivery:updated'].includes(e.type)) return;
       schedule();
     });
     const off = apiClient.onConfigChange(() => {
@@ -64,7 +64,7 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
     });
     window.addEventListener('focus', schedule);
     document.addEventListener('visibilitychange', schedule);
-    run.current = load;
+    run.current = () => { clearTimeout(scheduled); scheduled = undefined; void load(); };
     void load();
     return () => {
       active = false;

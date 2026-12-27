@@ -326,3 +326,24 @@ describe('workspace WebSocket updates', () => {
     await expectWorkspaceChange([scoped], 'updated', workspace.id, afterDelete);
   });
 });
+
+it('invalidates only the subscribed delivery view without broadcasting the profile content', async () => {
+  const { daemon, repoPath } = await setup();
+  const workspace = daemon.store.createWorkspace({
+    name: 'Delivery', repoPath, panes: [{ ...runningPane, adapterId: 'pi', command: undefined, args: undefined }],
+  });
+  const [scoped, unrelated] = await Promise.all([connectWs(daemon), connectWs(daemon)]);
+  await Promise.all([scoped.subscribe(workspace.id), unrelated.subscribe('another-workspace')]);
+  const id = workspace.panes[0]!.id;
+  await requestJson(daemon, API_ROUTES.resource(workspace.id, id), 'PATCH', 200, {
+    adapterId: 'pi', skills: ['private-project'], expectedRevision: 0, channel: 'personal',
+  });
+  expect(await scoped.drain()).toEqual([{
+    type: 'delivery:updated', topic: 'resources', workspaceId: workspace.id, ts: expect.any(String),
+  }]);
+  expect(await unrelated.drain()).toEqual([]);
+  await requestJson(daemon, API_ROUTES.resource(workspace.id, id), 'PATCH', 409, {
+    adapterId: 'pi', skills: ['stale'], expectedRevision: 0,
+  });
+  expect(await scoped.drain()).toEqual([]);
+});
