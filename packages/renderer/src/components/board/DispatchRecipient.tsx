@@ -1,4 +1,4 @@
-import type { PaneConfig, PaneRuntimeState, WorkspaceConfig } from '@24hours/shared';
+import { isPaneBlockedForAutomatedDelivery, type PaneConfig, type PaneRuntimeState, type WorkspaceConfig } from '@24hours/shared';
 import { translate, useI18n, type Locale } from '../../i18n';
 import { canReceiveTaskPrompt, dispatchNotice } from '../../utils/deliveries';
 import { getPaneStatusLabel } from '../../utils/format';
@@ -61,31 +61,34 @@ export function taskDispatchPlan(
   return { candidates: panes.filter(p => p.role === effectiveDispatchTarget), advisorPane, devPane, defaultDispatchTarget, effectiveDispatchTarget, routes, activeRoute, missing, notice };
 }
 
-export function DispatchRecipient({ candidates, selected, runtimes, onSelect, disabled, testId }: {
+export function DispatchRecipient({ candidates, selected, runtimes, onSelect, disabled, testId, emptyChoice }: {
   candidates: readonly PaneConfig[];
   selected?: PaneConfig;
   runtimes: readonly PaneRuntimeState[];
   onSelect: (pane: PaneConfig) => void;
   disabled?: boolean;
   testId: string;
+  emptyChoice?: { label: string; onChoose: () => void; hintId: string };
 }) {
   const { locale, t } = useI18n();
-  if (!candidates.length || (candidates.length === 1 && selected)) return null;
+  if (!candidates.length || (candidates.length === 1 && selected && !emptyChoice)) return null;
   return (
     <label className="flex min-w-0 max-w-full items-center gap-2 text-xs text-[var(--text-secondary)]">
       <span className="shrink-0">{t('board.delivery.recipient')}</span>
-      <select data-testid={testId} value={selected?.id ?? ''} disabled={disabled}
+      <select data-testid={testId} value={selected?.id ?? ''} disabled={disabled} aria-describedby={emptyChoice?.hintId}
         onChange={event => {
+          if (event.target.value === '') { emptyChoice?.onChoose(); return; }
           const chosen = candidates.find(p => p.id === event.target.value);
           if (chosen) onSelect(chosen);
         }}
         className="focus-ring min-h-8 min-w-0 flex-1 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[var(--text-primary)] disabled:opacity-65 pointer-coarse:min-h-[44px]">
-        {!selected && <option value="" disabled>{t('board.delivery.choose')}</option>}
+        {emptyChoice ? <option value="">{emptyChoice.label}</option> :
+          !selected && <option value="" disabled>{t('board.delivery.choose')}</option>}
         {candidates.map(pane => {
           const state = runtimes.find(rt => rt.paneId === pane.id);
           const duplicate = candidates.some(p => p.id !== pane.id && p.name === pane.name);
           return (
-            <option key={pane.id} value={pane.id}>
+            <option key={pane.id} value={pane.id} disabled={Boolean(emptyChoice && state && isPaneBlockedForAutomatedDelivery(state.status))}>
               {pane.name}{duplicate ? ' · ' + pane.id.slice(-6) : ''} · {pane.adapterId}
               {state ? ' · ' + getPaneStatusLabel(state.status, locale) : ''}
             </option>

@@ -1726,6 +1726,33 @@ describe('Attachment upload concurrency guards (Task #87 R2)', () => {
     },
   );
 
+  it.each([false, true])('requires an explicit choice among unassigned developers (notify = %s)', async notify => {
+    const team = makeWorkspace('choose-recipient', ['dev', 'dev', 'review']);
+    const second = team.panes[1]!;
+    second.id = 'another-developer';
+    const task = makeTask(team.id, { title: 'Unassigned review', status: 'review' });
+    vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });
+    const record = vi.fn<typeof initialState.recordReview>().mockResolvedValue(true);
+    await act(() => {
+      activate(team);
+      useAppStore.setState({ tasks: [task], selectedTaskId: task.id, recordReview: record });
+    });
+    await click(byId('task-record-review-toggle'));
+    await fill(byId('review-summary-input'), 'Check focus');
+    await fill(byId('review-decision-select'), 'changes_requested');
+    const recipients = byId<HTMLSelectElement>('review-notify-recipient');
+    expect(recipients.value).toBe('');
+    expect(recipients.options[1].textContent).not.toBe(recipients.options[2].textContent);
+    if (notify) await fill(recipients, second.id);
+    await act(() => activate({ ...team, panes: [...team.panes].reverse() }));
+    expect(recipients.value).toBe(notify ? second.id : '');
+    await click(byId('submit-review-verdict'));
+    expect(record).toHaveBeenCalledOnce();
+    const request = record.mock.calls[0]![1];
+    expect(request.notifyPaneId).toBe(notify ? second.id : undefined);
+    if (notify) expect(request.expectedAssigneeId).toBeNull();
+  });
+
   it('uses the current owner for saved feedback and quick review, and preserves a deliberate change of recipient', async () => {
     const team = makeWorkspace('owners', ['dev', 'dev', 'review', 'advisor']);
     const [first, second, reviewer, advisor] = team.panes;

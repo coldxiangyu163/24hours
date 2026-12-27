@@ -188,6 +188,7 @@ export function formatStageDelta(deltaMs: number): string | null {
 export interface ReviewSubmitRouting {
   routesToAdvisorSynthesis: boolean;
   notifyPaneId?: string;
+  chooseRecipient: boolean;
   willHitReviewCap: boolean;
   hintText?: string;
 }
@@ -221,10 +222,10 @@ export function resolveReviewSubmitRouting(params: {
   const willHitReviewCap =
     decision === 'changes_requested' && selectedReviewer?.role !== 'advisor' && shouldEscalateReview(nextRound, maxRounds);
 
-  const notifyPaneId =
-    decision === 'changes_requested' && !willHitReviewCap && !routesToAdvisorSynthesis && devPane && canReceiveTaskPrompt(devPane)
-      ? devPane.id
-      : undefined;
+  const direct = decision === 'changes_requested' && !willHitReviewCap && !routesToAdvisorSynthesis;
+  const chooseRecipient = direct && assignedPane?.role !== 'dev' &&
+    workspace.panes.filter(pane => pane.role === 'dev' && canReceiveTaskPrompt(pane)).length > 1;
+  const notifyPaneId = direct && !chooseRecipient && devPane && canReceiveTaskPrompt(devPane) ? devPane.id : undefined;
 
   let hintText: string | undefined;
   if (decision === 'changes_requested') {
@@ -243,6 +244,8 @@ export function resolveReviewSubmitRouting(params: {
       hintText = translate(locale, 'board.drawer.routing.toAdvisorSynthesis', {
         advisor: advisorPane.name,
       });
+    } else if (chooseRecipient) {
+      hintText = translate(locale, 'board.reviewNotify.choose');
     } else if (devPane && !canReceiveTaskPrompt(devPane)) {
       hintText = translate(locale, 'board.delivery.shellFeedback');
     } else if (devPane) {
@@ -257,6 +260,7 @@ export function resolveReviewSubmitRouting(params: {
   return {
     routesToAdvisorSynthesis,
     notifyPaneId,
+    chooseRecipient,
     willHitReviewCap,
     hintText,
   };
@@ -1043,10 +1047,13 @@ function TaskEditor({
       })
     : null;
 
-  const notification = useReviewNotification(
-    reviewDecision === 'changes_requested', panes.find(p => p.id === reviewRouting?.notifyPaneId), runtimes, Boolean(saved?.review),
-  );
-  const reviewSubmitKey = !notification.target ? 'board.drawer.action.recordVerdict'
+  const notification = useReviewNotification({
+    requestingChanges: reviewDecision === 'changes_requested',
+    target: panes.find(p => p.id === reviewRouting?.notifyPaneId),
+    candidates: reviewRouting?.chooseRecipient ? devPanes : undefined,
+    owner: task.assignedPaneId, runtimes, restored: Boolean(saved?.review),
+  });
+  const reviewSubmitKey = !notification.visible ? 'board.drawer.action.recordVerdict'
     : !notification.notify ? 'board.reviewNotify.only'
     : notification.status === 'exited' ? 'board.reviewNotify.queue' : 'board.reviewNotify.send';
 
@@ -2058,7 +2065,7 @@ function TaskEditor({
                     placeholder={t('board.drawer.verdict.placeholder')}
                     className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-faint)] focus:border-[var(--accent-fg)] focus:outline-none"
                   />
-                  {notification.target ? (
+                  {notification.visible ? (
                     <ReviewNotification option={notification} disabled={reviewLocked} />
                   ) : reviewDecision === 'changes_requested' && reviewRouting?.hintText && (
                     <p

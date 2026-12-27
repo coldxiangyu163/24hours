@@ -410,6 +410,8 @@ export const BOARD_EN = {
   'board.drawer.deleteDialog.failed': 'Couldn’t delete task: {error}',
   'board.drawer.deleteDialog.failedFallback': 'Couldn’t delete this task. Try again.',
   'board.feedback.unboundDraft': 'This draft has no recorded commit. Check its evidence against the current commit.',
+  'board.reviewNotify.choose': 'No developer is assigned. Choose someone to notify or just save the review.',
+  'board.reviewNotify.keepOwner': 'This keeps the current assignment.',
   'board.reviewNotify.label': 'Notify {name} of the requested changes',
   'board.reviewNotify.blocked': 'The terminal needs your attention. Only the review will be saved.',
   'board.reviewNotify.changed': 'The recipient changed. Check the new recipient before opting in again.',

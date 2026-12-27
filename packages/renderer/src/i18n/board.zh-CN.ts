@@ -404,6 +404,8 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
   'board.drawer.deleteDialog.failed': '删除任务失败：{error}',
   'board.drawer.deleteDialog.failedFallback': '删除任务失败，请重试。',
   'board.feedback.unboundDraft': '这份草稿未记录提交号，请先对照当前提交核查证据。',
+  'board.reviewNotify.choose': '还没有指定开发负责人。可选择一人接收修改意见，或仅记录结论。',
+  'board.reviewNotify.keepOwner': '通知不会改变任务负责人。',
   'board.reviewNotify.label': '把修改意见通知给 {name}',
   'board.reviewNotify.blocked': '终端正等待人工处理。此次仅记录评审结论。',
   'board.reviewNotify.changed': '接收人已变更，默认仅记录结论。请核对成员后重新勾选。',
