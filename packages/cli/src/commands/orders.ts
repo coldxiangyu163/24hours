@@ -1,0 +1,96 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import {
+  API_ROUTES, fullOrderSha, parseWorkOrder, RECEIPT_SCHEMA, validOrderId, validOrderText, type OrderReceipt,
+} from '@24hours/shared';
+import { CliUsageError, getStringListOption, getStringOption } from '../args.js';
+import type { CliCommandContext } from './context.js';
+
+function summary(order: OrderReceipt) {
+  return [
+    order.externalId + '  #' + order.taskNumber + '  ' + order.status + '  ' + order.attempt + '/' + order.maxAttempts,
+    order.goal,
+    'Owner: ' + order.owner.name + ' (' + order.owner.paneId + ')  Attempt: ' + order.attemptId,
+    'Delivery: ' + order.delivery.status + '  Received: ' + (order.receivedAt ?? 'unconfirmed'),
+    'Base: ' + order.targetBranch + ' @ ' + order.baseSha,
+    'Candidate: ' + (order.candidateSha ?? 'none') + '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed'),
+    'Execution: ' + (order.execution?.summary ?? 'unconfirmed'),
+    ...order.acceptance.map(a => '[' + a.outcome + '] ' + a.description + ' (' + a.checkId + ')'),
+    ...(order.verification?.steps ?? []).map(s => 'Check: ' + s.name + ' ' +
+      (s.timedOut ? 'timeout' : s.passed ? 'passed' : 'failed') + ' ' + s.durationMs + 'ms'),
+    ...order.reviewers.map(v => 'Review: ' + v.member.name + ' ' + (v.decision ?? v.delivery.status) +
+      (v.headSha ? ' @ ' + v.headSha : '') + (v.summary ? ' — ' + v.summary : '')),
+    ...order.requirements.map(r => r.kind + ' [' + (r.covered ? 'covered' : 'open') + '] ' +
+      r.text + (r.evidence ? ' — ' + r.evidence : '')),
+    ...order.artifacts.map(f => f.change + ' ' + f.path + (f.blob ? ' ' + f.blob : '')),
+    ...(order.scopeViolations ?? []).map(path => 'Outside scope: ' + path),
+    ...order.risks.map(r => 'Risk: ' + r),
+    ...order.blockers.map(b => 'Blocked: ' + b),
+    'Acceptance: ' + (order.accepted ? 'passed' : 'unconfirmed') +
+      '  Local merge: ' + (order.merged ? order.mergeReceipt?.mergedSha ?? 'recorded' : 'unconfirmed'),
+    'Next: ' + order.next,
+  ].join('\n').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ' ');
+}
+
+export async function handleOrdersCommand(ctx: CliCommandContext) {
+  const { client, globals, env, cwd, rest, options, printOutput } = ctx;
+  const [action, id, decision] = rest;
+  const value = (key: string) => getStringOption(options, key)?.trim();
+  const flags: Record<string, string[]> = {
+    import: ['file'], show: [], start: ['attempt'], ack: ['attempt'],
+    submit: ['attempt', 'sha', 'message', 'risk'], review: ['attempt', 'sha', 'message'],
+    retry: ['attempt', 'message', 'assign'],
+  };
+  if (!action || !Object.hasOwn(flags, action) || Object.keys(options).some(k => !flags[action]!.includes(k)) ||
+      rest.length !== (action === 'import' ? 1 : action === 'review' ? 3 : 2)) {
+    throw new CliUsageError('Use 24h orders import|show|start|ack|submit|review|retry. See 24h help.');
+  }
+  let body: unknown;
+  let expectedId: string;
+  if (action === 'import') {
+    const file = value('file');
+    if (!file) throw new CliUsageError('Provide --file <order.json>.');
+    try {
+      const contract = parseWorkOrder(JSON.parse(await readFile(resolve(cwd, file), 'utf8')));
+      expectedId = contract.externalId;
+      body = contract;
+    } catch (error) {
+      throw new CliUsageError(error instanceof Error ? error.message : 'Invalid work order.');
+    }
+  } else {
+    if (!validOrderId(id)) throw new CliUsageError('Provide the external business ID.');
+    expectedId = id;
+    if (action !== 'show') {
+      const attemptId = value('attempt');
+      if (!validOrderId(attemptId)) throw new CliUsageError('Use the current --attempt from orders show.');
+      body = { attemptId };
+      const message = value('message');
+      if (action === 'retry') {
+        const developerPaneId = value('assign');
+        if (!validOrderText(message, 1000) || (developerPaneId !== undefined && !validOrderId(developerPaneId))) {
+          throw new CliUsageError('Provide --message <reason> and optionally --assign <developer-pane-id>.');
+        }
+        body = { attemptId, reason: message, developerPaneId };
+      } else if (action === 'review' || action === 'submit') {
+        const headSha = value('sha');
+        if (!validOrderText(message) || !fullOrderSha(headSha)) {
+          throw new CliUsageError('Provide --sha <full commit> and --message <summary>.');
+        }
+        if (action === 'review' && decision !== 'approved' && decision !== 'changes_requested') {
+          throw new CliUsageError('Choose approved or changes_requested.');
+        }
+        body = { attemptId, headSha, summary: message,
+          ...(action === 'review' ? { decision } : { risks: getStringListOption(options, 'risk') ?? [] }) };
+      }
+    }
+  }
+  const workspace = await client.resolveWorkspaceId(globals, env, cwd);
+  const path = action === 'import' ? API_ROUTES.orders(workspace) :
+    API_ROUTES.order(workspace, expectedId) + (action === 'show' ? '' : '/' + action);
+  const receipt = await client.request<OrderReceipt>(action === 'show' ? 'GET' : 'POST', path, body);
+  if (receipt?.schema !== RECEIPT_SCHEMA || receipt.workspaceId !== workspace || receipt.externalId !== expectedId) {
+    throw new Error('The daemon did not confirm this work order. Inspect the current receipt before retrying.');
+  }
+  printOutput(globals.json, receipt, globals.json ? '' : summary(receipt));
+  return 0;
+}

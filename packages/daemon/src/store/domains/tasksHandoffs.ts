@@ -832,6 +832,12 @@ export function updateHandoff(
     deliveryError?: string | null;
   },
 ): HandoffEvent | undefined {
+  // A write can fail on a later chunk or Enter, after bytes already reached the agent.
+  // Never turn that into a known pre-delivery failure that authorizes a second assignment.
+  if ((patch.deliveryStatus === 'failed' || patch.deliveryStatus === 'cancelled') &&
+      ctx.stmt('SELECT order_write_started FROM handoffs WHERE id = ?').get(id)?.order_write_started) {
+    patch = { ...patch, deliveryStatus: 'unconfirmed' };
+  }
   const error = patch.deliveryError !== undefined ? patch.deliveryError : patch.error;
   const keepError = error === undefined && patch.deliveryStatus !== 'delivered';
   const row = ctx.stmt(`UPDATE handoffs SET delivery_version = delivery_version + 1, delivery_status = COALESCE(?, delivery_status),

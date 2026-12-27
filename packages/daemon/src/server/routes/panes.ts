@@ -1,3 +1,4 @@
+import { orderId } from '@24hours/shared';
 import {
   PANE_BUFFER_READ_MODES,
   isPaneBufferReadMode,
@@ -317,6 +318,11 @@ export async function handleWorkspacePanesRoutes(
             validated.errors,
             corsHeaders,
           );
+          return true;
+        }
+        const task = validated.data.taskId && ctx.store.resolveTask(workspaceId, validated.data.taskId);
+        if (task && orderId(task) && validated.data.kind !== 'human_note') {
+          sendError(res, 409, 'ORDER_MANAGED', 'Use the current work order attempt to dispatch work.', undefined, corsHeaders);
           return true;
         }
         const handoff = await ctx.orchestrator.sendToPane(workspaceId, paneId, validated.data);

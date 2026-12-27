@@ -51,6 +51,8 @@ const COMMAND_VALUE_FLAGS = new Set([
   '--reuse',
   '--caller',
   '--sha',
+  '--attempt',
+  '--risk',
   '--strategy',
   '--message',
   '-m',
@@ -86,6 +88,7 @@ const UPDATE_VALUE_FLAGS: Readonly<Record<string, true>> = {
 };
 
 const COMMAND_MULTI_VALUE_FLAGS = new Set([
+  '--risk',
   '--label',
   '--target',
   '--reuse',

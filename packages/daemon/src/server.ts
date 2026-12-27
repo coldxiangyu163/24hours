@@ -59,6 +59,7 @@ import {
   handleSystemPostAuthRoutes,
   handleSystemPreAuthRoutes,
 } from './server/routes/system.js';
+import { handleWorkspaceOrderRoutes } from './server/routes/orders.js';
 import { handleWorkspaceTasksRoutes } from './server/routes/tasks.js';
 import {
   handleWorkspaceCollectionRoutes,
@@ -561,6 +562,7 @@ export async function startDaemonServer(
       };
       if (await handleWorkspaceScopedRoutes(routeCtx, wsCtx)) return;
       if (await handleWorkspacePanesRoutes(routeCtx, wsCtx)) return;
+      if (await handleWorkspaceOrderRoutes(routeCtx, wsCtx)) return;
       if (await handleWorkspaceTasksRoutes(routeCtx, wsCtx)) return;
       if (await handleWorkspacePatrolsAlertsRoutes(routeCtx, wsCtx)) return;
     }

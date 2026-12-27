@@ -10,6 +10,7 @@ import {
   EXTERNAL_PR_ADVISOR_GUIDANCE,
   EXTERNAL_PR_READ_ONLY_GUIDANCE,
   getTaskExternalPr,
+  orderId,
   getTaskReviewDecision,
   getTaskUserFeedback,
   latestReviewerVerdict,
@@ -374,7 +375,7 @@ export class Orchestrator {
       effectiveText = appendMissingAttachments(effectiveText, req.attachments);
     }
 
-    if (task && !externalPr && toPane.adapterId !== 'shell' && req.kind !== 'patrol_wake') {
+    if (task && !externalPr && !orderId(task) && toPane.adapterId !== 'shell' && req.kind !== 'patrol_wake') {
       if (toPane.role === 'advisor') {
         effectiveText = [effectiveText, ...advisorTaskGuidance(workspace, [task])].join('\n');
       } else if (toPane.role === 'review' && req.kind === 'review_request' &&
@@ -430,6 +431,7 @@ export class Orchestrator {
     let latest: HandoffEvent | undefined;
     const deliveryEventActor = extra.taskEventActor ?? 'daemon';
     const initialResult = this.ptyManager.sendAutomatedMessage({
+      explicitReceipt: !!task && !!orderId(task),
       generatedPrompt: !extra.directInput || Boolean(req.expectedRecipient),
       workspaceId,
       paneId: toPane.id,
@@ -439,7 +441,7 @@ export class Orchestrator {
         worktreePath: task.worktreePath, branchName: task.branchName, align: toPane.role === 'dev' && req.kind !== 'review_approved',
         shellText: extra.shellText ?? req.text,
       } : undefined,
-      onWriteStart: (deferred) => this.store.markHandoffWriting(handoff.id, deferred),
+      onWriteStart: (deferred) => this.store.markHandoffWriting(handoff.id, deferred, !!task && !!orderId(task)),
       onWriteFinished: () => {
         const finished = this.store.finishHandoffWrite(handoff.id);
         // Publish a newer receipt after the actual last chunk or Enter, even
@@ -2255,30 +2257,31 @@ export class Orchestrator {
       throw new DaemonHttpError(404, 'WORKSPACE_NOT_FOUND', `Workspace ${workspaceId} not found.`);
     }
 
-    const initialTask = this.requireTask(workspaceId, taskId);
-    return this.withTaskReviewLock(initialTask.id, () =>
-      this.runTaskOperation(workspaceId, initialTask.id, async (task) => {
-        const id = req.clientRequestId;
-        if (!id) return this.applyReview(workspace, task, req);
-        const saved = this.store.getReviewReceipt(task, id, req);
-        if (saved) return saved;
-        if (isClosedTask(task)) throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
-        const current = this.store.getWorkspace(workspaceId) ?? workspace;
-        try {
-          const result = await this.applyReview(current, task, req);
-          this.store.saveReviewReceipt(task.id, req, result, 'finished');
-          return { ...result, clientRequestId: id };
-        } catch (error) {
-          // A notification or a later write may fail after the verdict
-          // transaction commits. Do not turn that into a second review.
-          const latest = this.store.getTask(task.id);
-          const receipt = latest && this.store.getReviewReceipt(latest, id, req);
-          if (!receipt) throw error;
-          this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', latest);
-          return receipt;
-        }
-      }),
-    );
+    return this.runTaskExclusive(workspaceId, taskId, task => this.recordLockedReview(workspace, task, req));
+  }
+
+  /** Caller holds the task review lock, including the attempt check for orders. */
+  async recordLockedReview(workspace: WorkspaceConfig, task: Task, req: RecordReviewRequest): Promise<RecordReviewResponse> {
+    const workspaceId = workspace.id;
+    const id = req.clientRequestId;
+    if (!id) return this.applyReview(workspace, task, req);
+    const saved = this.store.getReviewReceipt(task, id, req);
+    if (saved) return saved;
+    if (isClosedTask(task)) throw new DaemonHttpError(409, 'TASK_CLOSED', 'This task is closed.');
+    const current = this.store.getWorkspace(workspaceId) ?? workspace;
+    try {
+      const result = await this.applyReview(current, task, req);
+      this.store.saveReviewReceipt(task.id, req, result, 'finished');
+      return { ...result, clientRequestId: id };
+    } catch (error) {
+      // A notification or a later write may fail after the verdict
+      // transaction commits. Do not turn that into a second review.
+      const latest = this.store.getTask(task.id);
+      const receipt = latest && this.store.getReviewReceipt(latest, id, req);
+      if (!receipt) throw error;
+      this.callbacks.onBoardUpdated?.(workspaceId, 'task_updated', latest);
+      return receipt;
+    }
   }
 
   private async applyExternalPrReview(
@@ -3095,7 +3098,7 @@ export class Orchestrator {
     const mergeReminderCandidates = new Map<string, Task>();
     let advisorAlreadyNotified = false;
 
-    const unarchivedTasks = this.store.listTasks(workspaceId, { includeArchived: false });
+    const unarchivedTasks = this.store.listTasks(workspaceId, { includeArchived: false }).filter(task => !orderId(task));
     const initialMaxRounds = initialWorkspace.maxReviewRounds || DEFAULT_MAX_REVIEW_ROUNDS;
     if (
       change.previousMaxReviewRounds !== undefined &&
@@ -3528,7 +3531,7 @@ export class Orchestrator {
       latestAdvisorCanMerge && change.previousMergeAuthority === 'human';
     if (mergeAuthorityOpenedForAdvisor) {
       for (const task of this.store.listTasks(workspaceId, { includeArchived: false })) {
-        if (!task.archived && task.status === 'ready' && !isExternalPrTask(task)) {
+        if (!task.archived && task.status === 'ready' && !isExternalPrTask(task) && !orderId(task)) {
           mergeReminderCandidates.set(task.id, task);
         }
       }

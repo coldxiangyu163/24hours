@@ -4,6 +4,7 @@ import {
   PROTECTED_TASK_METADATA_KEYS,
   normalizeFullGitSha,
   localMergeReceipt,
+  orderId,
   getTaskExternalPr,
   getTaskWorkflowRequirements,
   isTaskStatus,
@@ -232,6 +233,12 @@ export async function handleWorkspaceTasksRoutes(
   }
   const taskId = task.id;
   const externalPr = getTaskExternalPr(task);
+  const managed = orderId(task);
+  if (managed && method === 'POST' && parts.length === 6 &&
+      ['transfer', 'handoff', 'review', 'verify'].includes(parts[5]!)) {
+    sendError(res, 409, 'ORDER_MANAGED', 'Use the work order and its current attempt for this operation.', undefined, corsHeaders);
+    return true;
+  }
 
   if (parts.length === 5) {
     if (method === 'GET') {
@@ -286,6 +293,11 @@ export async function handleWorkspaceTasksRoutes(
         return true;
       }
       const patch = validated.data;
+      if (managed && ['status', 'assignedPaneId', 'branchName', 'worktreePath', 'requireReview', 'requireVerification',
+          'maxReviewRounds', 'title', 'description', 'metadata'].some(key => Object.hasOwn(patch, key))) {
+        sendError(res, 409, 'ORDER_MANAGED', 'The work order controls these task fields.', undefined, corsHeaders);
+        return true;
+      }
       // Read Git before the write so a slow lookup cannot publish an older row after a newer PATCH.
       if (!externalPr) await ctx.gitManager.populateTaskHeads(workspace.repoPath, [task]);
       const latestTask = ctx.store.getTask(taskId);

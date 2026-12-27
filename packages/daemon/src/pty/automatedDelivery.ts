@@ -182,6 +182,8 @@ export interface DeliveryUnacknowledgedInfo {
 export interface AutomatedSendOptions {
   /** Generated instructions must not be executed by a command interpreter. */
   generatedPrompt?: boolean;
+  /** The recipient acknowledges via a separate command. Never resend on a quiet terminal. */
+  explicitReceipt?: boolean;
   workspaceId: string;
   paneId: string;
   handoffId: string;

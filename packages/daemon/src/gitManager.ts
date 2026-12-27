@@ -23,6 +23,10 @@ import {
   getTaskReviewDecision,
   getTaskUserFeedback,
   getTaskWorkflowRequirements,
+  fullOrderSha,
+  validOrderPath,
+  orderId,
+  type OrderFile,
   getVerificationFailureState,
   isExternalPrTask,
   normalizeCustomMergeCommitMessage,
@@ -48,6 +52,7 @@ import {
   type WorkspaceGitCommitsResponse,
 } from '@24hours/shared';
 import { DaemonHttpError, taskTransferConflict } from './errors.js';
+import { orderBlockers } from './orders/evidence.js';
 import { execFileCapture, newId, runShellCommand, slugify } from './execUtil.js';
 import { resolveRealGitPath } from './gitShim.js';
 import type { PtyManager } from './ptyManager.js';
@@ -196,7 +201,7 @@ function assertExpectedMergeHead(expectedHeadSha: string, actualHeadSha: string)
   );
 }
 
-function verificationPolicy(workspace: WorkspaceConfig): string {
+export function verificationPolicy(workspace: WorkspaceConfig): string {
   const checks = workspace.verifyCommands.map(c => [c.id, c.command, c.cwdScope, c.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS, !!c.optional]);
   return createHash('sha256').update(JSON.stringify(checks)).digest('hex');
 }
@@ -1014,6 +1019,54 @@ export class GitManager {
     }
   }
 
+  /** Inspect committed Git objects, never filenames or check output reported by an agent. */
+  async orderFiles(workspace: WorkspaceConfig, task: Task, base: string, expected: string): Promise<OrderFile[]> {
+    const dir = task.worktreePath;
+    if (!dir || !task.branchName || !fullOrderSha(base) || !fullOrderSha(expected)) {
+      throw new DaemonHttpError(409, 'ORDER_CHECKOUT_MISSING', 'A registered task worktree and full commit IDs are required.');
+    }
+    await this.assertCheckout(workspace.repoPath, dir, task.branchName);
+    const [head, target, dirty, ancestry] = await Promise.all([
+      this.getHeadSha(dir), this.getHeadSha(workspace.repoPath, 'refs/heads/' + workspace.defaultBranch),
+      this.hasWorkingTreeChanges(dir), this.gitRead(dir, ['merge-base', '--is-ancestor', base, expected]),
+    ]);
+    if (head !== expected) throw new DaemonHttpError(409, 'ORDER_HEAD_CHANGED', 'The candidate commit changed.');
+    if (target !== base || ancestry.exitCode !== 0) throw new DaemonHttpError(409, 'ORDER_BASE_CHANGED', 'Check the input revision.');
+    if (dirty) throw new DaemonHttpError(409, 'WORKTREE_DIRTY', 'Commit the task changes before submission.');
+    const diff = await this.gitRead(dir, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff',
+      '--no-textconv', '--ignore-submodules=none', base, head, '--']);
+    if (diff.exitCode || !diff.stdout || diff.stdout.includes('\ufffd') || !diff.stdout.endsWith('\0')) {
+      throw new DaemonHttpError(409, 'ORDER_DIFF_UNAVAILABLE', 'A complete non-empty file diff is required.');
+    }
+    const tokens = diff.stdout.split('\0');
+    const files: OrderFile[] = [];
+    for (let i = 0; i < tokens.length - 1; i += 2) {
+      const entry = /^:(100644|100755|000000) (100644|100755|000000) [a-f0-9]{40} ([a-f0-9]{40}) ([AMD])$/.exec(tokens[i]!);
+      const path = tokens[i + 1];
+      if (!entry || !validOrderPath(path) || files.length >= 100) {
+        throw new DaemonHttpError(409, 'ORDER_SCOPE_UNVERIFIABLE', 'The diff contains unsupported paths or file types.');
+      }
+      files.push({ path, change: entry[4] === 'A' ? 'add' : entry[4] === 'D' ? 'delete' : 'modify',
+        ...(entry[4] === 'D' ? {} : { blob: entry[3] }) });
+    }
+    return files;
+  }
+
+  /** A file added and then reverted is still published in a fast-forward or merge.
+   * Include every parent diff, including merge resolutions, in the scope check. */
+  async orderScopeViolations(dir: string, base: string, head: string, allowed: string[]) {
+    if (!fullOrderSha(base) || !fullOrderSha(head)) throw new DaemonHttpError(409, 'ORDER_HEAD_CHANGED', 'Use full commit IDs.');
+    const log = await this.gitRead(dir, ['log', '-m', '--format=', '--name-only', '-z', '--no-renames',
+      '--no-ext-diff', '--no-textconv', '--full-history', base + '..' + head, '--']);
+    const names = log.stdout.split('\0').filter(Boolean);
+    if (log.exitCode || !log.stdout.endsWith('\0') || log.stdout.includes('\ufffd') || !names.length ||
+        names.some(path => !validOrderPath(path))) {
+      throw new DaemonHttpError(409, 'ORDER_SCOPE_UNVERIFIABLE', 'Cannot verify the candidate history.');
+    }
+    const scope = new Set(allowed);
+    return [...new Set(names.filter(path => !scope.has(path)))].slice(0, 100);
+  }
+
   /** Resolve a read-only selection without creating, checking out or repairing a branch. */
   async taskReadDirectory(workspace: WorkspaceConfig, taskId: string): Promise<string> {
     const task = this.store.getTask(taskId);
@@ -1731,7 +1784,10 @@ export class GitManager {
     const adaptiveGate = this.evaluateAdaptiveMergeGate(latestWorkspace, task, headSha, targetBranch, targetSha);
     const feedbackBlockers = evaluateUserFeedbackGate(task, headSha);
     // Adaptive gate already embeds feedback blockers; fixed mode carries them in adaptiveGate.blockers too.
-    const combinedBlockers = adaptiveGate.blockers;
+    const externalChecks = orderBlockers(this.store, latestWorkspace, task, headSha, targetSha, verificationPolicy(latestWorkspace));
+    const combinedBlockers = [...adaptiveGate.blockers, ...externalChecks.map(code => ({
+      code, message: 'The work order requires current acceptance evidence (' + code + ').',
+    }))];
     const verificationSatisfied = adaptiveGate.adaptive
       ? adaptiveGate.verificationSatisfied
       : verificationOptional || shaMatchesVerification;
@@ -1777,7 +1833,7 @@ export class GitManager {
       !hasWorktreeChanges &&
       !hasMainRepoChanges &&
       conflictFiles.length === 0;
-    const canMerge = baseMergeable && (
+    const canMerge = baseMergeable && externalChecks.length === 0 && (
       adaptiveGate.adaptive
         ? combinedBlockers.length === 0
         : verificationSatisfied && feedbackBlockers.length === 0
@@ -2044,6 +2100,13 @@ export class GitManager {
     }
 
     assertExpectedMergeHead(req.expectedHeadSha, actualHeadSha);
+    const checkOrder = (ws: WorkspaceConfig, current: Task) => {
+      if (!orderId(current)) return;
+      const blockers = orderBlockers(this.store, ws, current, actualHeadSha, targetBefore, verificationPolicy(ws));
+      if (blockers.length) throw new DaemonHttpError(409, 'ORDER_NOT_ACCEPTED',
+        'Verify this work order on the current candidate before merging.', { blockers });
+    };
+    checkOrder(workspace, task);
 
     const initialFeedbackBlockers = evaluateUserFeedbackGate(task, actualHeadSha);
     if (initialFeedbackBlockers.length > 0) {
@@ -2171,6 +2234,7 @@ export class GitManager {
       }
       // Capture what was true at publication. A later policy edit, a new
       // target commit or a removed source branch cannot reconstruct it.
+      checkOrder(latest, current);
       completed.checks = {
         verification: verifiedAt(latest, current, actualHeadSha) ? 'passed'
           : initialAdaptiveGate.verificationWaived ? 'waived'

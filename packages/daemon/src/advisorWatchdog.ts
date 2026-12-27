@@ -9,6 +9,7 @@ import {
   MIN_ADVISOR_WATCHDOG_INTERVAL_SECONDS,
   isDraftShieldActive,
   isExternalPrTask,
+  orderId,
   shouldEscalateReview,
   type Alert,
   type AlertKind,
@@ -294,7 +295,8 @@ export function isTaskActionableForAdvisor(
   advisorPaneId: string,
   mergeAuthority: MergeAuthority = DEFAULT_MERGE_AUTHORITY,
 ): boolean {
-  if (task.archived || isExternalPrTask(task)) return false;
+  // Work orders already have an execution owner and an explicit return channel.
+  if (task.archived || isExternalPrTask(task) || orderId(task)) return false;
   switch (task.status) {
     case 'active':
     case 'review':

@@ -1,0 +1,85 @@
+import {
+  getUnresolvedUserRequirementFeedback, latestReviewerVerdict, orderId,
+  type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
+} from '@24hours/shared';
+import type { DaemonStore } from '../store.js';
+import type { OrderRecord } from '../store/domains/orders.js';
+
+export function orderPolicyCurrent(record: OrderRecord, ws: WorkspaceConfig, policy: string) {
+  if (record.reviewMode !== (ws.reviewMode ?? 'single') || record.repoPath !== ws.repoPath ||
+      record.policy !== policy || !ws.worktreeEnabled || ws.repoConfigTrusted === false) return false;
+  if (record.reviewMode === 'dual_consensus') {
+    const seats = ws.panes.filter(p => p.role === 'review');
+    return seats.length === record.reviewers.length && seats.every(p => record.reviewers.some(r =>
+      p.id === r.paneId && p.adapterId === r.adapterId));
+  }
+  return true;
+}
+
+export function reviewKey(attemptId: string, paneId: string) {
+  return 'order_' + attemptId + '_' + paneId;
+}
+
+export function orderTransport(store: DaemonStore, record: OrderRecord, member: OrderMember, id?: string): OrderTransport {
+  if (!id) return { status: record.current.phase === 'waiting' ? 'not_sent' : 'unknown' };
+  const handoff = store.getHandoff(id);
+  if (!handoff || handoff.workspaceId !== record.workspaceId || handoff.taskId !== record.taskId ||
+      handoff.toPaneId !== member.paneId) return { id, status: 'unknown' };
+  return { id, status: handoff.writePending ? 'writing' : handoff.deliveryStatus, at: handoff.deliveredAt ?? handoff.createdAt };
+}
+
+export function orderVotes(store: DaemonStore, record: OrderRecord, task?: Task): OrderVote[] {
+  const attempt = record.current;
+  return record.reviewers.map(member => {
+    const id = attempt.requests[member.paneId];
+    const vote = task && store.getReviewReceipt(task, reviewKey(attempt.id, member.paneId))?.verdict;
+    return {
+      member, delivery: id ? orderTransport(store, record, member, id) : { status: 'not_sent' },
+      ...(vote ? { decision: vote.decision, headSha: vote.headSha, summary: vote.summary, recordedAt: vote.createdAt } : {}),
+    };
+  });
+}
+
+/** Used both when exporting a receipt and in the Git publication critical section.
+ * A completed task flag, a successful PTY write, or a matching title is insufficient. */
+export function orderBlockers(
+  store: DaemonStore, workspace: WorkspaceConfig, task: Task, head: string, target: string, policy: string,
+): string[] {
+  const key = orderId(task);
+  if (!key) return [];
+  const order = store.getOrder(key);
+  if (!order || order.workspaceId !== workspace.id || order.taskId !== task.id) return ['ORDER_MISSING'];
+  const { current, contract } = order;
+  const blockers = new Set<string>();
+  const memberMatches = (member: OrderMember, role: 'dev' | 'review') => workspace.panes.some(p =>
+    p.id === member.paneId && p.role === role && p.adapterId === member.adapterId && p.adapterId !== 'shell');
+  if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
+  if (contract.baseSha !== target || order.targetBranch !== workspace.defaultBranch) blockers.add('ORDER_BASE_CHANGED');
+  if (!workspace.worktreeEnabled || !task.worktreePath || !task.branchName) blockers.add('ORDER_CHECKOUT_MISSING');
+  if (!memberMatches(current.owner, 'dev') || current.owner.paneId !== task.assignedPaneId) blockers.add('ORDER_OWNER_CHANGED');
+  if (!current.receivedAt || orderTransport(store, order, current.owner, current.assignment).status !== 'delivered') {
+    blockers.add('ORDER_NOT_RECEIVED');
+  }
+  if (!current.submission) blockers.add('ORDER_NOT_SUBMITTED');
+  else if (current.submission.headSha !== head) blockers.add('ORDER_HEAD_CHANGED');
+  if (current.scopeViolations?.length || !current.files?.length || current.files.some(f => !contract.allowedPaths.includes(f.path))) blockers.add('ORDER_SCOPE');
+  const run = current.verification;
+  if (!orderPolicyCurrent(order, workspace, policy)) blockers.add('ORDER_POLICY_CHANGED');
+  if (!run?.passed || task.verifiedSha !== head || run.headSha !== head || run.id !== task.lastVerifyResult?.id ||
+      task.lastVerifyResult?.policyHash !== policy || !task.lastVerifyResult?.passed ||
+      contract.acceptance.some(item => !run.steps.some(step => step.id === item.checkId && step.passed))) {
+    blockers.add('ORDER_CHECKS_REQUIRED');
+  }
+  for (const member of order.reviewers) {
+    const vote = store.getReviewReceipt(task, reviewKey(current.id, member.paneId))?.verdict;
+    if (!memberMatches(member, 'review') || member.paneId === current.owner.paneId) blockers.add('ORDER_REVIEWER_CHANGED');
+    if (orderTransport(store, order, member, current.requests[member.paneId]).status !== 'delivered' ||
+        !vote?.revisionId || vote.reviewerPaneId !== member.paneId || vote.decision !== 'approved' || vote.headSha !== head ||
+        latestReviewerVerdict(task, member.paneId)?.revisionId !== vote.revisionId) {
+      blockers.add('ORDER_REVIEW_REQUIRED');
+    }
+  }
+  if (getUnresolvedUserRequirementFeedback(task, head).length) blockers.add('UNRESOLVED_USER_REQUIREMENT');
+  if (current.phase !== 'review' || task.reviewedSha !== head || task.status !== 'ready') blockers.add('ORDER_ACCEPTANCE_PENDING');
+  return [...blockers];
+}

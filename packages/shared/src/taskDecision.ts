@@ -17,6 +17,7 @@ export function verdictRevision(vote?: ReviewVerdict): string | null {
 }
 
 export const PROTECTED_TASK_METADATA_KEYS = [
+  'deliveryOrderId',
   'reviewDecision',
   'escalatedToAdvisor',
   'needsHumanReview',

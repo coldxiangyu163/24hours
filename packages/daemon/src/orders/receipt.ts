@@ -1,0 +1,136 @@
+import {
+  getTaskUserFeedback, isUserFeedbackResolutionCoveringHead, localMergeReceipt, RECEIPT_SCHEMA,
+  type OrderReceipt, type OrderStatus, type WorkspaceConfig,
+} from '@24hours/shared';
+import { verificationPolicy, type GitManager } from '../gitManager.js';
+import type { DaemonStore } from '../store.js';
+import type { OrderRecord } from '../store/domains/orders.js';
+import { orderBlockers, orderPolicyCurrent, orderTransport, orderVotes } from './evidence.js';
+
+function classify(
+  record: OrderRecord, receipt: Pick<OrderReceipt, 'delivery' | 'blockers' | 'accepted' | 'merged' | 'reviewers'>,
+): [OrderStatus, string] {
+  const { current } = record;
+  const { delivery, accepted, merged, blockers, reviewers } = receipt;
+  if (merged) return ['merged', 'archive'];
+  if (blockers.includes('ORDER_RETIRED')) return ['retired', 'inspect_history'];
+  if (blockers.includes('MERGE_UNCONFIRMED') || blockers.includes('MERGE_FINALIZATION_PENDING')) return ['unknown', 'inspect_local_merge'];
+  if (accepted) return ['accepted', 'confirm_local_merge'];
+  if (current.phase === 'waiting' && !blockers.some(b => b !== 'LANE_BUSY')) return ['waiting', 'start_when_available'];
+  if (current.phase === 'waiting') return ['blocked', 'resolve_blocker'];
+  if (blockers.some(b => b.endsWith('_UNCONFIRMED'))) return ['unknown', 'inspect_without_resending'];
+  if (current.phase === 'dispatching' || current.phase === 'checking' ||
+      delivery.status === 'unconfirmed' || delivery.status === 'unknown' || reviewers.some(r =>
+        r.delivery.status === 'unconfirmed' || r.delivery.status === 'unknown')) return ['unknown', 'inspect_without_resending'];
+  if (current.phase === 'blocked' || blockers.some(b => ['ORDER_POLICY_CHANGED', 'ORDER_BASE_CHANGED',
+    'ORDER_REVIEWER_CHANGED', 'ORDER_CLOSED', 'ORDER_OWNER_CHANGED'].includes(b))) return ['blocked', 'resolve_blocker'];
+  if (delivery.status === 'failed' || delivery.status === 'cancelled') return ['blocked', 'check_assignment'];
+  if (current.phase === 'rework' || reviewers.some(v => v.decision && v.decision !== 'approved')) {
+    return record.history.length + 1 >= record.maxAttempts ? ['blocked', 'decide_rework'] : ['rework', 'return_with_reason'];
+  }
+  if (!current.receivedAt) return ['dispatched', delivery.status === 'delivered' ? 'await_acknowledgement' : 'check_delivery'];
+  if (!current.submission) return ['received', 'await_submission'];
+  if (blockers.includes('ORDER_GIT_UNKNOWN')) return ['unknown', 'inspect_without_resending'];
+  if (blockers.includes('ORDER_HEAD_CHANGED') || blockers.includes('WORKTREE_DIRTY')) return ['blocked', 'inspect_candidate'];
+  if (blockers.includes('UNRESOLVED_USER_REQUIREMENT')) return ['blocked', 'resolve_requirements'];
+  if (reviewers.some(v => v.delivery.status === 'failed' || v.delivery.status === 'cancelled')) return ['blocked', 'check_review_delivery'];
+  if (reviewers.some(v => !v.decision)) return ['review', 'await_independent_review'];
+  return ['blocked', 'resolve_blocker'];
+}
+
+/** Read evidence from the persisted attempt and the live repository.
+ * Snapshot races are retried once, never answered with a stale pass. */
+export async function readOrderReceipt(
+  store: DaemonStore, git: GitManager, workspace: WorkspaceConfig, record: OrderRecord, retry = true,
+): Promise<OrderReceipt> {
+  const { current, contract, taskId, workspaceId, targetBranch } = record;
+  const task = store.getTask(taskId);
+  const delivery = orderTransport(store, record, current.owner, current.assignment);
+  const reviewers = orderVotes(store, record, task);
+  const candidate = current.submission?.headSha;
+  const blockers = new Set<string>();
+  let currentHeadSha: string | undefined;
+  const merge = task?.mergedSha ? localMergeReceipt(task, store.getLatestTaskEvent(taskId, 'merged')) : undefined;
+  const merged = Boolean(merge && candidate && merge.headSha === candidate && merge.targetBranch === targetBranch &&
+    merge.targetBefore === contract.baseSha);
+  if (!task || task.workspaceId !== workspaceId) blockers.add('ORDER_RETIRED');
+  else if (task.mergedSha && !merged) blockers.add('MERGE_UNCONFIRMED');
+  else if (!merged && store.pendingMerges(workspaceId, taskId).length) blockers.add('MERGE_FINALIZATION_PENDING');
+  else if (!merged) {
+    if (task.archived || task.status === 'done') blockers.add('ORDER_CLOSED');
+    if (!orderPolicyCurrent(record, workspace, verificationPolicy(workspace))) blockers.add('ORDER_POLICY_CHANGED');
+    if (current.phase === 'waiting') {
+      try {
+        if (targetBranch !== workspace.defaultBranch ||
+            await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch) !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
+      } catch { blockers.add('ORDER_GIT_UNKNOWN'); }
+      if (store.listTasks(workspace.id).some(t => t.id !== task.id && ['active', 'review', 'ready'].includes(t.status))) blockers.add('LANE_BUSY');
+    }
+    if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
+    if (current.phase === 'checking') blockers.add('CHECK_UNCONFIRMED');
+    if (current.reason && (current.phase === 'rework' || current.phase === 'blocked')) blockers.add(current.reason);
+    if (delivery.status !== 'delivered' && current.phase !== 'waiting') blockers.add('DELIVERY_' + delivery.status.toUpperCase());
+    if (current.assignment && !current.receivedAt) blockers.add('ORDER_NOT_RECEIVED');
+    if (task.worktreePath && task.branchName) {
+      try {
+        await git.assertCheckout(workspace.repoPath, task.worktreePath, task.branchName);
+        const [head, target, dirty] = await Promise.all([
+          git.getHeadSha(task.worktreePath), git.getHeadSha(workspace.repoPath, 'refs/heads/' + workspace.defaultBranch),
+          git.hasWorkingTreeChanges(task.worktreePath),
+        ]);
+        currentHeadSha = head;
+        if (target !== contract.baseSha || targetBranch !== workspace.defaultBranch) blockers.add('ORDER_BASE_CHANGED');
+        if (candidate) {
+          if (dirty) blockers.add('WORKTREE_DIRTY');
+          for (const code of orderBlockers(store, workspace, task, head, target, verificationPolicy(workspace))) blockers.add(code);
+          if (!blockers.size) {
+            const preview = await git.getMergePreview(workspace, task);
+            if (preview.headSha !== candidate || preview.targetSha !== contract.baseSha || !preview.canMerge ||
+                preview.conflictCheckIndeterminate || preview.hasMainRepoChanges || preview.hasWorktreeChanges) blockers.add('MERGE_GATE_BLOCKED');
+          }
+        }
+      } catch {
+        blockers.add('ORDER_GIT_UNKNOWN');
+      }
+    } else if (candidate) blockers.add('ORDER_GIT_UNKNOWN');
+  }
+  const fresh = store.getOrder(contract.externalId);
+  const latestTask = store.getTask(taskId);
+  const latestWorkspace = store.getWorkspace(workspaceId);
+  if (!fresh || !latestWorkspace || fresh.revision !== record.revision || latestTask?.updatedAt !== task?.updatedAt ||
+      latestWorkspace.updatedAt !== workspace.updatedAt) {
+    if (retry && fresh && latestWorkspace) return readOrderReceipt(store, git, latestWorkspace, fresh, false);
+    blockers.add('ORDER_GIT_UNKNOWN');
+  }
+  if (merged && (!current.receivedAt || current.phase !== 'review' || current.verification?.headSha !== candidate ||
+      !current.files?.length || current.scopeViolations?.length || !reviewers.length ||
+      reviewers.some(r => r.decision !== 'approved' || r.headSha !== candidate || !r.recordedAt) ||
+      merge?.checks?.review !== 'approved' || merge.checks.verification !== 'passed')) blockers.add('ORDER_ACCEPTANCE_UNCONFIRMED');
+  const accepted = Boolean(candidate && current.verification?.passed && !blockers.size &&
+    (merged || (currentHeadSha === candidate && current.phase === 'review' && reviewers.length > 0)));
+  const currentVersion = merged || (currentHeadSha === candidate && !blockers.has('ORDER_GIT_UNKNOWN') &&
+    !blockers.has('ORDER_POLICY_CHANGED') && !blockers.has('ORDER_BASE_CHANGED'));
+  const requirements = task ? getTaskUserFeedback(task).map(entry => ({
+    id: entry.id, text: entry.text, kind: entry.kind, headSha: entry.resolution?.headSha, evidence: entry.resolution?.evidence,
+    covered: isUserFeedbackResolutionCoveringHead(entry, merged ? candidate : currentHeadSha),
+  })) : [];
+  const acceptedAt = accepted ? [...reviewers.map(v => v.recordedAt),
+    ...(task ? getTaskUserFeedback(task).filter(e => e.kind === 'requirement').map(e => e.resolution?.resolvedAt) : [])]
+    .filter((timestamp): timestamp is string => !!timestamp).sort().at(-1) : undefined;
+  const state = { delivery, reviewers, accepted, merged, blockers: [...blockers] };
+  const [status, next] = classify(record, state);
+  return {
+    schema: RECEIPT_SCHEMA, externalId: contract.externalId, taskId, taskNumber: record.taskNumber, workspaceId,
+    goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
+    attempt: record.history.length + 1, maxAttempts: record.maxAttempts,
+    baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,
+    ...state, status, next, receivedAt: current.receivedAt, acceptedAt,
+    execution: current.submission && { headSha: current.submission.headSha, completedAt: current.submission.completedAt, summary: current.submission.summary },
+    verification: current.verification, requirements, acceptance: contract.acceptance.map(item => {
+      const check = current.verification?.steps.find(step => step.id === item.checkId);
+      return { ...item, outcome: !currentVersion || !check ? 'unknown' : check.passed ? 'passed' : 'failed' };
+    }),
+    history: record.history, scopeViolations: current.scopeViolations, artifacts: current.files ?? [], risks: current.submission?.risks ?? [],
+    ...(merged ? { mergeReceipt: merge } : {}),
+  };
+}

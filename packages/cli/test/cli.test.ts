@@ -4804,3 +4804,66 @@ it('reports daemon attention, live pane queues and single receipts using only re
   expect((await run('panes', 'queue')).code).toBe(2);
   expect(calls.every(call => call.startsWith('GET '))).toBe(true);
 });
+
+it('imports bounded orders, reports the separate milestones and never guesses an attempt or a reviewer', async () => {
+  const dir = mkdtempSync(join(tmpdir(), '24h-cli-order-'));
+  const calls: { path: string; method?: string; body?: unknown }[] = [];
+  const headSha = 'a'.repeat(40);
+  const externalId = 'studio.7';
+  const attemptId = 'attempt_123';
+  const input = {
+    schema: '24hours.order.v1', executor: '24hours', externalId, goal: 'Fix layout', baseSha: headSha,
+    allowedPaths: ['index.css'], developerPaneId: 'dev', reviewerPaneIds: ['rev'],
+    acceptance: [{ id: 'a1', checkId: 'check', description: 'Fits at 360px' }],
+  };
+  const receipt = {
+    ...input, schema: '24hours.receipt.v1', attemptId, owner: { name: 'Dev', paneId: 'dev' }, workspaceId: 'ws',
+    taskNumber: 12, attempt: 1, maxAttempts: 2, accepted: false, merged: false, delivery: { status: 'delivered' },
+    status: 'dispatched', acceptance: [{ ...input.acceptance[0], outcome: 'unknown' }], reviewers: [], requirements: [],
+    artifacts: [], risks: [], blockers: ['ORDER_NOT_RECEIVED'], next: 'await_acknowledgement', targetBranch: 'main',
+  };
+  const run = async (...args: string[]) => {
+    const out: string[] = [];
+    const code = await runCli(['orders', ...args], {
+      env: { TWENTYFOUR_API_URL: 'http://daemon.invalid', TWENTYFOUR_WORKSPACE_ID: 'ws' }, cwd: dir,
+      stdout: s => out.push(s), stderr: s => out.push(s),
+      fetchImpl: async (url, init) => {
+        calls.push({ path: new URL(String(url)).pathname, method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        return Response.json(receipt);
+      },
+    });
+    return { code, output: out.join('\n') };
+  };
+  try {
+    writeFileSync(join(dir, 'order.json'), JSON.stringify(input));
+    const help = (await run('--help')).output;
+    for (const name of ['import', 'show', 'ack', 'start', 'submit', 'review', 'retry']) expect(help).toContain('24h orders ' + name);
+    expect(JSON.parse((await run('import', '--file', 'order.json', '--json')).output)).toEqual(receipt);
+    expect(calls[0]).toEqual({ path: '/api/workspaces/ws/orders', method: 'POST', body: input });
+    const text = (await run('show', externalId)).output;
+    expect(text).toContain('Delivery: delivered  Received: unconfirmed');
+    expect(text).toContain('Acceptance: unconfirmed  Local merge: unconfirmed');
+    expect(calls[1]).toMatchObject({ method: 'GET', path: '/api/workspaces/ws/orders/studio.7' });
+    for (const action of ['start', 'ack']) {
+      expect((await run(action, externalId, '--attempt', attemptId)).code).toBe(0);
+      expect(calls.at(-1)).toEqual({ method: 'POST', path: '/api/workspaces/ws/orders/studio.7/' + action, body: { attemptId } });
+    }
+    const args = ['--attempt', attemptId, '--sha', headSha, '--message', 'Checked'];
+    await run('submit', externalId, ...args, '--risk', 'macOS', '--risk', 'Windows');
+    expect(calls.at(-1)?.body).toEqual({ attemptId, headSha, summary: 'Checked', risks: ['macOS', 'Windows'] });
+    await run('review', externalId, 'changes_requested', ...args);
+    expect(calls.at(-1)?.body).toEqual({ attemptId, headSha, summary: 'Checked', decision: 'changes_requested' });
+    await run('retry', externalId, '--attempt', attemptId, '--assign', 'dev2', '--message', 'Fix overflow');
+    expect(calls.at(-1)?.body).toEqual({ attemptId, developerPaneId: 'dev2', reason: 'Fix overflow' });
+    const count = calls.length;
+    for (const invalid of [['show', '../escape'], ['ack', externalId], ['submit', externalId, ...args, '--sha', 'abc'],
+      ['review', externalId, 'approve', ...args], ['review', externalId, 'approved', ...args, '--reviewer', 'other']]) {
+      expect((await run(...invalid)).code).toBe(2);
+    }
+    expect(calls).toHaveLength(count);
+    expect((await run('show', 'other')).code).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

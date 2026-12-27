@@ -1,0 +1,91 @@
+import type {
+  OrderCompletion, OrderFile, OrderMember, OrderReceipt, OrderVerification, ReviewMode, WorkOrder,
+} from '@24hours/shared';
+import { DaemonHttpError } from '../../errors.js';
+import type { StoreContext } from '../context.js';
+import { createTaskOnce } from './tasksHandoffs.js';
+
+export interface OrderAttempt {
+  id: string;
+  owner: OrderMember;
+  createdAt: string;
+  phase: 'waiting' | 'dispatching' | 'assigned' | 'checking' | 'review' | 'rework' | 'blocked';
+  assignment?: string;
+  receivedAt?: string;
+  submission?: OrderCompletion & { completedAt: string };
+  files?: OrderFile[];
+  verification?: OrderVerification;
+  requests: Record<string, string>;
+  reason?: string;
+  scopeViolations?: string[];
+}
+
+export interface OrderRecord {
+  revision: number;
+  workspaceId: string;
+  taskId: string;
+  taskNumber: number;
+  contract: WorkOrder;
+  reviewers: OrderMember[];
+  targetBranch: string;
+  policy: string;
+  repoPath: string;
+  reviewMode: ReviewMode;
+  maxAttempts: number;
+  current: OrderAttempt;
+  history: OrderReceipt['history'];
+}
+
+export type OrderSeed = Omit<OrderRecord, 'revision' | 'taskId' | 'taskNumber' | 'history'>;
+
+function decode(row: unknown): OrderRecord | undefined {
+  if (!row) return;
+  return JSON.parse((row as { record_json: string }).record_json) as OrderRecord;
+}
+
+export function findOrder(ctx: StoreContext, externalId: string) {
+  return decode(ctx.stmt('SELECT record_json FROM work_orders WHERE external_id = ?').get(externalId));
+}
+
+export function listOrders(ctx: StoreContext, workspaceId: string) {
+  return ctx.stmt('SELECT record_json FROM work_orders WHERE workspace_id = ? ORDER BY rowid DESC')
+    .all(workspaceId).map(row => decode(row)!);
+}
+
+export function matchOrder(order: OrderRecord, workspaceId: string, request: WorkOrder) {
+  if (order.workspaceId !== workspaceId || JSON.stringify(order.contract) !== JSON.stringify(request)) {
+    throw new DaemonHttpError(409, 'ORDER_CONFLICT', 'The business ID is already reserved for a different order.');
+  }
+  return order;
+}
+
+export function createOrder(ctx: StoreContext, seed: OrderSeed) {
+  return ctx.runInTransaction(() => {
+    const { contract, workspaceId } = seed;
+    const found = findOrder(ctx, contract.externalId);
+    if (found) return { record: matchOrder(found, workspaceId, contract), created: false };
+    const scope = contract.allowedPaths.join(', ');
+    const criteria = contract.acceptance.map(c => '- ' + c.id + ' [' + c.checkId + '] ' + c.description);
+    const { task } = createTaskOnce(ctx, workspaceId, {
+      title: Array.from(contract.goal.split('\n')[0]!).slice(0, 120).join(''),
+      description: [contract.goal, 'Allowed files: ' + scope, ...criteria].join('\n'),
+      source: 'cli', sourceRef: contract.externalId, status: 'inbox',
+      requireReview: true, requireVerification: true,
+      metadata: { deliveryOrderId: contract.externalId },
+    }, 'external')!;
+    const record: OrderRecord = { ...seed, taskId: task.id, taskNumber: task.seq!, history: [], revision: 1 };
+    ctx.stmt('INSERT INTO work_orders(external_id, workspace_id, task_id, revision, record_json) VALUES(?, ?, ?, ?, ?)')
+      .run(contract.externalId, workspaceId, task.id, record.revision, JSON.stringify(record));
+    return { record, created: true, task };
+  });
+}
+
+/** A stale continuation cannot overwrite the next attempt, even after an async Git read. */
+export function saveOrder(ctx: StoreContext, record: OrderRecord) {
+  const revision = record.revision + 1;
+  const result = ctx.stmt(`UPDATE work_orders SET revision = ?, record_json = ?
+    WHERE external_id = ? AND workspace_id = ? AND task_id = ? AND revision = ?`)
+    .run(revision, JSON.stringify({ ...record, revision }), record.contract.externalId, record.workspaceId, record.taskId, record.revision);
+  if (!result.changes) throw new DaemonHttpError(409, 'ORDER_CHANGED', 'The work order changed. Read its latest receipt.');
+  record.revision = revision;
+}

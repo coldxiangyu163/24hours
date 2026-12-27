@@ -56,6 +56,7 @@ import { nextWorkspaceUpdatedAt, type WebhookTargetWithSecret } from './store/ro
 import * as patrolsAlertsWebhooks from './store/domains/patrolsAlertsWebhooks.js';
 import * as tasksHandoffs from './store/domains/tasksHandoffs.js';
 import * as reviewReceipts from './store/domains/reviewReceipts.js';
+import * as orders from './store/domains/orders.js';
 import * as workspacesPanes from './store/domains/workspacesPanes.js';
 
 export type { WebhookTargetWithSecret } from './store/rowMappers.js';
@@ -337,8 +338,8 @@ export class DaemonStore {
 
   // --- Workspaces ---
 
-  markHandoffWriting(id: string, deferred: boolean): void {
-    this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ? WHERE id = ?").run(+deferred, id);
+  markHandoffWriting(id: string, deferred: boolean, order = false): void {
+    this.stmt("UPDATE handoffs SET delivery_status = 'writing', write_pending = ?, order_write_started = ? WHERE id = ?").run(+deferred, +order, id);
   }
 
   finishHandoffWrite(id: string) {
@@ -913,6 +914,11 @@ export class DaemonStore {
   }): TaskEvent {
     return tasksHandoffs.addTaskEvent(this.ctx, input);
   }
+
+  getOrder(externalId: string) { return orders.findOrder(this.ctx, externalId); }
+  listOrders(workspaceId: string) { return orders.listOrders(this.ctx, workspaceId); }
+  createOrder(seed: orders.OrderSeed) { return orders.createOrder(this.ctx, seed); }
+  saveOrder(order: orders.OrderRecord) { orders.saveOrder(this.ctx, order); }
 
   getReviewReceipt(task: Task, requestId: string, req?: RecordReviewRequest) {
     return reviewReceipts.getReviewReceipt(this.ctx, task, requestId, req);

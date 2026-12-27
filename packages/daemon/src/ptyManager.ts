@@ -289,6 +289,7 @@ const SESSION_LOG_CAPTURE_INTERVAL_MS = 1_500;
 export const RESIZE_REDRAW_GRACE_MS = 600;
 
 interface PendingDelivery {
+  explicitReceipt?: boolean;
   generatedPrompt?: boolean;
   handoffId: string;
   paneId: string;
@@ -3788,6 +3789,7 @@ export class PtyManager {
     const session = this.getOrCreateSession(pane);
     const pending: PendingDelivery = {
       generatedPrompt: opts.generatedPrompt,
+      explicitReceipt: opts.explicitReceipt,
       handoffId: opts.handoffId,
       paneId: opts.paneId,
       workspaceId: opts.workspaceId,
@@ -4981,7 +4983,7 @@ export class PtyManager {
     startExplicitActivitySeq: number,
     echoText: string,
   ): void {
-    if (this.deliveryVerifyMs <= 0) return;
+    if (pending.explicitReceipt || this.deliveryVerifyMs <= 0) return;
     if (!pending.submit) return;
     if (preDeliveryStatus !== 'idle' && preDeliveryStatus !== 'done') return;
     // Skip arming if explicit OSC/hook activity or turn completion already occurred before Enter fired,
