@@ -6,11 +6,33 @@ import { isRecord } from './validation.js';
 export const ORDER_SCHEMA = '24hours.order.v1' as const;
 export const RECEIPT_SCHEMA = '24hours.receipt.v1' as const;
 
+export interface OrderMetric {
+  key: string;
+  unit: string;
+  comparison: 'at_most' | 'at_least';
+  target: number;
+  /** Committed test inputs that must be outside the developer's allowed scope. */
+  testFiles: string[];
+}
+
+export interface OrderMeasurement {
+  criterionId: string;
+  metric: OrderMetric;
+  tests: { path: string; blob: string }[];
+  baseSha: string;
+  baseline?: number;
+  baselineExitCode: number | null;
+  candidateSha?: string;
+  candidate?: number;
+  outcome: 'unknown' | 'not_reproduced' | 'reproduced' | 'passed' | 'failed';
+}
+
 export interface OrderCriterion {
   id: string;
   description: string;
   /** An existing, mandatory workspace check. Never executable text from intake. */
   checkId: string;
+  metric?: OrderMetric;
 }
 
 export interface WorkOrder {
@@ -102,6 +124,7 @@ export interface OrderReceipt {
   verification?: OrderVerification;
   reviewers: OrderVote[];
   acceptance: (OrderCriterion & { outcome: 'passed' | 'failed' | 'unknown' })[];
+  measurements: OrderMeasurement[];
   requirements: { id: string; kind: UserFeedbackKind; text: string; covered: boolean; headSha?: string; evidence?: string }[];
   artifacts: OrderFile[];
   scopeViolations?: string[];
@@ -114,7 +137,7 @@ export interface OrderReceipt {
   mergeReceipt?: LocalMergeReceipt;
   history: {
     attemptId: string; attempt: number; owner: string; headSha?: string; reason: string;
-    outcome: string; verification?: OrderVerification; reviewers: OrderVote[];
+    outcome: string; verification?: OrderVerification; reviewers: OrderVote[]; measurements?: OrderMeasurement[];
   }[];
 }
 
@@ -165,6 +188,19 @@ export function onlyKeys(value: Record<string, unknown>, allowed: readonly strin
   return Object.keys(value).every(key => allowed.includes(key));
 }
 
+function parseMetric(raw: unknown, allowed: string[]): OrderMetric {
+  if (!isRecord(raw) || !onlyKeys(raw, ['key', 'unit', 'comparison', 'target', 'testFiles']) ||
+      !validOrderId(raw.key) || !validOrderText(raw.unit, 32) || /[\r\n]/.test(raw.unit) ||
+      (raw.comparison !== 'at_most' && raw.comparison !== 'at_least') ||
+      typeof raw.target !== 'number' || !Number.isFinite(raw.target) ||
+      !Array.isArray(raw.testFiles) || raw.testFiles.length < 1 || raw.testFiles.length > 12 ||
+      !raw.testFiles.every(file => validOrderPath(file) && !allowed.includes(file)) ||
+      new Set(raw.testFiles).size !== raw.testFiles.length) {
+    throw new Error('A measurement needs a key, unit, numeric target, comparison and protected test files outside allowedPaths.');
+  }
+  return { key: raw.key, unit: raw.unit.trim(), comparison: raw.comparison, target: raw.target, testFiles: [...raw.testFiles].sort() };
+}
+
 export function parseWorkOrder(raw: unknown): WorkOrder {
   if (!isRecord(raw) || raw.schema !== ORDER_SCHEMA || raw.executor !== '24hours' || !validOrderId(raw.externalId) ||
       !validOrderText(raw.goal, 1500) || !fullOrderSha(raw.baseSha) || !validOrderId(raw.developerPaneId) ||
@@ -186,12 +222,13 @@ export function parseWorkOrder(raw: unknown): WorkOrder {
   }
   const ids = new Set<string>();
   const criteria = acceptance.map((item): OrderCriterion => {
-    if (!isRecord(item) || !onlyKeys(item, ['id', 'description', 'checkId']) || !validOrderId(item.id) ||
+    if (!isRecord(item) || !onlyKeys(item, ['id', 'description', 'checkId', 'metric']) || !validOrderId(item.id) ||
         ids.has(item.id) || !validOrderText(item.description, 500) || !validOrderId(item.checkId)) {
       throw new Error('Each criterion needs a unique id, description and configured checkId.');
     }
     ids.add(item.id);
-    return { id: item.id, description: item.description.trim(), checkId: item.checkId };
+    return { id: item.id, description: item.description.trim(), checkId: item.checkId,
+      ...(item.metric === undefined ? {} : { metric: parseMetric(item.metric, allowedPaths) }) };
   });
   return {
     schema: ORDER_SCHEMA, executor: '24hours', externalId: raw.externalId, goal: raw.goal.trim(),

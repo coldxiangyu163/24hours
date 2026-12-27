@@ -27,6 +27,8 @@ import {
   validOrderPath,
   orderId,
   type OrderFile,
+  type OrderMeasurement,
+  type WorkOrder,
   getVerificationFailureState,
   isExternalPrTask,
   normalizeCustomMergeCommitMessage,
@@ -52,6 +54,7 @@ import {
   type WorkspaceGitCommitsResponse,
 } from '@24hours/shared';
 import { DaemonHttpError, taskTransferConflict } from './errors.js';
+import { baselineMeasurement } from './orders/measurements.js';
 import { orderBlockers } from './orders/evidence.js';
 import { execFileCapture, newId, runShellCommand, slugify } from './execUtil.js';
 import { resolveRealGitPath } from './gitShim.js';
@@ -1019,6 +1022,50 @@ export class GitManager {
     }
   }
 
+  /** Run opt-in controls on the real, pristine task checkout before any developer receives it. */
+  async measureOrderBaseline(workspace: WorkspaceConfig, task: Task, contract: WorkOrder): Promise<OrderMeasurement[]> {
+    const { worktreePath, branchName } = task;
+    const verifyBase = async () => {
+      if (!worktreePath || !branchName) throw new DaemonHttpError(409, 'ORDER_CHECKOUT_MISSING', 'Check the registered worktree.');
+      await this.assertCheckout(workspace.repoPath, worktreePath, branchName);
+      const [head, target, dirty] = await Promise.all([this.getHeadSha(worktreePath),
+        this.getHeadSha(workspace.repoPath, 'refs/heads/' + workspace.defaultBranch), this.hasWorkingTreeChanges(worktreePath)]);
+      if (head !== contract.baseSha || target !== contract.baseSha) {
+        throw new DaemonHttpError(409, 'ORDER_BASE_CHANGED', 'The control checkout must match the input commit exactly.');
+      }
+      if (dirty) throw new DaemonHttpError(409, 'WORKTREE_DIRTY', 'The control must leave the worktree clean.');
+    };
+    await verifyBase();
+    const cwd = worktreePath!;
+    const measurements: OrderMeasurement[] = [];
+    for (const command of workspace.verifyCommands) {
+      const criteria = contract.acceptance.filter(c => c.checkId === command.id && c.metric);
+      if (!criteria.length) continue;
+      const records = new Map<string, OrderMeasurement['tests']>();
+      for (const c of criteria) {
+        const tests = c.metric!.testFiles;
+        const listing = await this.gitRead(cwd, ['ls-tree', '--full-tree', '-z', contract.baseSha, '--', ...tests]);
+        const entries = listing.stdout.split('\0').filter(Boolean).map(line => /^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/.exec(line));
+        if (listing.exitCode || !listing.stdout.endsWith('\0') || entries.length !== tests.length ||
+            tests.some(path => !entries.some(e => e?.[2] === path))) {
+          throw new DaemonHttpError(409, 'ORDER_TEST_MISSING', 'Each protected test must be a regular file in the input commit.');
+        }
+        records.set(c.id, entries.map(e => ({ path: e![2]!, blob: e![1]! })));
+      }
+      const scope = command.cwdScope === 'workspace' ? await this.resolveVerifyWorkingDirectory(workspace, task) : { ok: true as const, cwd };
+      if (!scope.ok) throw new DaemonHttpError(409, 'ORDER_CHECKOUT_MISSING', 'Cannot resolve the verification directory.');
+      const run = await runShellCommand(command.command, {
+        cwd: scope.cwd, timeoutMs: command.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS, detectStdoutTruncation: true,
+      });
+      await verifyBase();
+      for (const c of criteria) {
+        measurements.push(baselineMeasurement(c.id, c.metric!, contract.baseSha, records.get(c.id)!,
+          run.exitCode, run.timedOut || run.stdoutTruncated ? undefined : run.stdout));
+      }
+    }
+    return measurements;
+  }
+
   /** Inspect committed Git objects, never filenames or check output reported by an agent. */
   async orderFiles(workspace: WorkspaceConfig, task: Task, base: string, expected: string): Promise<OrderFile[]> {
     const dir = task.worktreePath;
@@ -1102,6 +1149,7 @@ export class GitManager {
   async verifyTask(
     workspace: WorkspaceConfig,
     task: Task,
+    order?: { headSha: string; output: Map<string, string>; checkIds: Set<string> },
   ): Promise<{ result: VerifyRunResult; task: Task }> {
     const defaultCwd = task.worktreePath || resolve(workspace.repoPath);
     if (task.worktreePath && task.branchName) await this.assertCheckout(workspace.repoPath, defaultCwd, task.branchName);
@@ -1116,6 +1164,7 @@ export class GitManager {
 
     const adaptiveMode = (workspace.reviewMode ?? 'single') === 'adaptive';
     const headSha = await this.getHeadSha(defaultCwd);
+    if (order && headSha !== order.headSha) throw new DaemonHttpError(409, 'ORDER_HEAD_CHANGED', 'The order candidate changed before verification.');
     const branch = await this.getCurrentBranch(defaultCwd);
     const policyHash = verificationPolicy(workspace);
     const checkCheckout = async () => {
@@ -1160,7 +1209,11 @@ export class GitManager {
       }
 
       const timeoutMs = cmd.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS;
-      const run = await runShellCommand(cmd.command, { cwd: stepCwd, timeoutMs });
+      const capture = order?.checkIds.has(cmd.id);
+      if (order) await checkCheckout();
+      const run = await runShellCommand(cmd.command, { cwd: stepCwd, timeoutMs,
+        ...(capture ? { detectStdoutTruncation: true } : {}) });
+      if (order && capture && !run.timedOut && !run.stdoutTruncated) order.output.set(cmd.id, run.stdout);
       const passed = !run.timedOut && run.exitCode === 0;
       steps.push({
         commandId: cmd.id,

@@ -5,6 +5,7 @@ import {
 import { verificationPolicy, type GitManager } from '../gitManager.js';
 import type { DaemonStore } from '../store.js';
 import type { OrderRecord } from '../store/domains/orders.js';
+import { measurementsPassed } from './measurements.js';
 import { orderBlockers, orderPolicyCurrent, orderTransport, orderVotes } from './evidence.js';
 
 function classify(
@@ -19,6 +20,7 @@ function classify(
   if (current.phase === 'waiting' && !blockers.some(b => b !== 'LANE_BUSY')) return ['waiting', 'start_when_available'];
   if (current.phase === 'waiting') return ['blocked', 'resolve_blocker'];
   if (blockers.some(b => b.endsWith('_UNCONFIRMED'))) return ['unknown', 'inspect_without_resending'];
+  if (current.phase === 'baseline') return ['checking', 'await_reproduction'];
   if (current.phase === 'checking' && !blockers.includes('CHECK_UNCONFIRMED')) return ['checking', 'await_checks'];
   if (current.phase === 'dispatching' || current.phase === 'checking' ||
       delivery.status === 'unconfirmed' || delivery.status === 'unknown' || reviewers.some(r =>
@@ -68,12 +70,13 @@ export async function readOrderReceipt(
       if (store.listTasks(workspace.id).some(t => t.id !== task.id && ['active', 'review', 'ready'].includes(t.status))) blockers.add('LANE_BUSY');
     }
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
+    if (current.phase === 'baseline' && !store.runningOrderChecks.has(current.id)) blockers.add('BASELINE_UNCONFIRMED');
     if (current.phase === 'checking' && !store.runningOrderChecks.has(current.id)) blockers.add('CHECK_UNCONFIRMED');
     if (current.sendingReviewTo || (current.phase === 'review' && reviewers.some(r => r.delivery.status === 'not_sent'))) {
       blockers.add('REVIEW_DISPATCH_UNCONFIRMED');
     }
     if (current.reason && (current.phase === 'rework' || current.phase === 'blocked')) blockers.add(current.reason);
-    if (delivery.status !== 'delivered' && current.phase !== 'waiting') blockers.add('DELIVERY_' + delivery.status.toUpperCase());
+    if (delivery.status !== 'delivered' && delivery.status !== 'not_sent') blockers.add('DELIVERY_' + delivery.status.toUpperCase());
     if (current.assignment && !current.receivedAt) blockers.add('ORDER_NOT_RECEIVED');
     if (task.worktreePath && task.branchName) {
       try {
@@ -106,7 +109,7 @@ export async function readOrderReceipt(
     if (retry && fresh && latestWorkspace) return readOrderReceipt(store, git, latestWorkspace, fresh, false);
     blockers.add('ORDER_GIT_UNKNOWN');
   }
-  if (merged && (!current.receivedAt || current.phase !== 'review' || current.verification?.headSha !== candidate ||
+  if (merged && (!measurementsPassed(contract, current.measurements, candidate!) || !current.receivedAt || current.phase !== 'review' || current.verification?.headSha !== candidate ||
       !current.files?.length || current.scopeViolations?.length || !reviewers.length ||
       reviewers.some(r => r.decision !== 'approved' || r.headSha !== candidate || !r.recordedAt) ||
       merge?.checks?.review !== 'approved' || merge.checks.verification !== 'passed')) blockers.add('ORDER_ACCEPTANCE_UNCONFIRMED');
@@ -152,9 +155,12 @@ export async function readOrderReceipt(
     baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,
     ...state, status, next, receivedAt: current.receivedAt, acceptedAt,
     execution: current.submission && { headSha: current.submission.headSha, completedAt: current.submission.completedAt, summary: current.submission.summary },
-    verification: current.verification, requirements, acceptance: contract.acceptance.map(item => {
+    verification: current.verification, measurements: current.measurements ?? record.baseline ?? [], requirements, acceptance: contract.acceptance.map(item => {
       const check = current.verification?.steps.find(step => step.id === item.checkId);
-      return { ...item, outcome: !currentVersion || !check ? 'unknown' : check.passed ? 'passed' : 'failed' };
+      const measurement = current.measurements?.find(m => m.criterionId === item.id);
+      const outcome = !currentVersion || !check || item.metric && (!measurement || measurement.outcome === 'unknown')
+        ? 'unknown' : check.passed && (!item.metric || measurement?.outcome === 'passed') ? 'passed' : 'failed';
+      return { ...item, outcome };
     }),
     history: record.history, scopeViolations: current.scopeViolations, artifacts: current.files ?? [], risks: current.submission?.risks ?? [],
     ...(merged ? { mergeReceipt: merge } : {}),

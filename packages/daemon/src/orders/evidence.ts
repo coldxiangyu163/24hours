@@ -2,6 +2,7 @@ import {
   getUnresolvedUserRequirementFeedback, latestReviewerVerdict, orderId,
   type OrderMember, type OrderTransport, type OrderVote, type Task, type WorkspaceConfig,
 } from '@24hours/shared';
+import { measurementsPassed } from './measurements.js';
 import type { DaemonStore } from '../store.js';
 import type { OrderRecord } from '../store/domains/orders.js';
 
@@ -21,7 +22,7 @@ export function reviewKey(attemptId: string, paneId: string) {
 }
 
 export function orderTransport(store: DaemonStore, record: OrderRecord, member: OrderMember, id?: string): OrderTransport {
-  if (!id) return { status: record.current.phase === 'waiting' ? 'not_sent' : 'unknown' };
+  if (!id) return { status: ['waiting', 'baseline', 'blocked'].includes(record.current.phase) ? 'not_sent' : 'unknown' };
   const handoff = store.getHandoff(id);
   if (!handoff || handoff.workspaceId !== record.workspaceId || handoff.taskId !== record.taskId ||
       handoff.toPaneId !== member.paneId) return { id, status: 'unknown' };
@@ -66,6 +67,7 @@ export function orderBlockers(
   else if (current.submission.headSha !== head) blockers.add('ORDER_HEAD_CHANGED');
   if (current.scopeViolations?.length || !current.files?.length || current.files.some(f => !contract.allowedPaths.includes(f.path))) blockers.add('ORDER_SCOPE');
   const run = current.verification;
+  if (!measurementsPassed(contract, current.measurements, head)) blockers.add('ORDER_MEASUREMENT_REQUIRED');
   if (!orderPolicyCurrent(order, workspace, policy)) blockers.add('ORDER_POLICY_CHANGED');
   if (!run?.passed || task.verifiedSha !== head || run.headSha !== head || run.id !== task.lastVerifyResult?.id ||
       task.lastVerifyResult?.policyHash !== policy || !task.lastVerifyResult?.passed ||

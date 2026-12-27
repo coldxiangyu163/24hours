@@ -8,6 +8,7 @@ import { verificationPolicy } from '../gitManager.js';
 import type { DaemonRouteContext } from '../server/context.js';
 import { matchOrder, type OrderAttempt, type OrderRecord } from '../store/domains/orders.js';
 import { orderPolicyCurrent, orderTransport, reviewKey } from './evidence.js';
+import { candidateMeasurements, measurementsPassed } from './measurements.js';
 import { readOrderReceipt } from './receipt.js';
 
 type Services = Pick<DaemonRouteContext, 'store' | 'orchestrator' | 'gitManager' | 'wsHub' | 'ptyManager'>;
@@ -72,7 +73,7 @@ export class WorkOrderService {
   private available(ws: WorkspaceConfig, order: OrderRecord): boolean {
     return !this.ctx.store.listTasks(ws.id).some(t => t.id !== order.taskId &&
       !t.archived && (t.status === 'active' || t.status === 'review' || t.status === 'ready')) &&
-      !this.ctx.store.listOrders(ws.id).some(r => r.taskId !== order.taskId && r.current.phase === 'dispatching');
+      !this.ctx.store.listOrders(ws.id).some(r => r.taskId !== order.taskId && ['dispatching', 'baseline'].includes(r.current.phase));
   }
 
   private async assertBase(ws: WorkspaceConfig, baseSha: string) {
@@ -192,11 +193,38 @@ export class WorkOrderService {
     this.save(order);
     try {
       await this.assertBase(ws, contract.baseSha);
+      const measured = contract.acceptance.filter(c => c.metric);
+      if (measured.length && !order.baseline) {
+        current.phase = 'baseline';
+        this.ctx.store.runningOrderChecks.add(current.id);
+        try {
+          this.save(order);
+          const task = this.ctx.store.getTask(order.taskId)!;
+          const prepared = await this.ctx.gitManager.ensureTaskWorktree(ws, task);
+          order.baseline = await this.ctx.gitManager.measureOrderBaseline(ws, prepared.task, contract);
+          const fresh = this.ctx.store.getWorkspace(ws.id);
+          if (!fresh || !orderPolicyCurrent(order, fresh, verificationPolicy(fresh)) || fresh.defaultBranch !== order.targetBranch) {
+            conflict('ORDER_POLICY_CHANGED', 'Check the workspace before assigning this order.');
+          }
+          if (order.baseline.length !== measured.length || order.baseline.some(m => m.outcome !== 'reproduced')) {
+            current.phase = 'blocked';
+            current.reason = order.baseline.some(m => m.outcome === 'not_reproduced') ? 'ORDER_NOT_REPRODUCED' : 'BASELINE_UNCONFIRMED';
+            this.save(order);
+            return;
+          }
+        } finally {
+          this.ctx.store.runningOrderChecks.delete(current.id);
+        }
+        current.phase = 'dispatching';
+        this.save(order);
+      }
       const brief = [
         'Work order ' + contract.externalId + ' / ' + current.id,
         'Acknowledge with 24h orders ack ' + contract.externalId + ' --attempt ' + current.id,
         contract.goal, 'Allowed files only: ' + contract.allowedPaths.join(', '),
         ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
+        ...(order.baseline ?? []).map(m => 'Observed ' + m.metric.key + ': ' + m.baseline + ' ' + m.metric.unit +
+          '. Target ' + m.metric.comparison + ' ' + m.metric.target + '. Keep the protected tests unchanged.'),
         ...(order.history.length ? ['Rework: ' + order.history.at(-1)!.reason] : []),
         'Commit in the assigned worktree. Submit using 24h orders submit ' + contract.externalId +
           ' --attempt ' + current.id + ' --sha <full HEAD> --message <summary> [--risk <uncovered>]. Do not dispatch or merge separately.',
@@ -209,7 +237,9 @@ export class WorkOrderService {
       current.phase = 'assigned';
       this.save(order);
     } catch (error) {
-      current.reason = error instanceof DaemonHttpError ? error.code : 'DISPATCH_UNCONFIRMED';
+      if (current.phase === 'baseline') current.phase = 'blocked';
+      current.reason = error instanceof DaemonHttpError ? error.code :
+        current.phase === 'blocked' ? 'BASELINE_UNCONFIRMED' : 'DISPATCH_UNCONFIRMED';
       this.save(order);
     }
   }
@@ -243,7 +273,9 @@ export class WorkOrderService {
     this.ctx.store.runningOrderChecks.add(current.id);
     try {
       this.save(order);
-      const { result, task: checked } = await this.ctx.gitManager.verifyTask(ws, task);
+      const output = new Map<string, string>();
+      const checkIds = new Set(contract.acceptance.filter(c => c.metric).map(c => c.checkId));
+      const { result, task: checked } = await this.ctx.gitManager.verifyTask(ws, task, { headSha: data.headSha, output, checkIds });
       this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', checked);
       if (result.headSha !== data.headSha || result.policyHash !== order.policy) {
         conflict('ORDER_CHECK_CHANGED', 'The checks ran on a different revision or policy.');
@@ -255,6 +287,14 @@ export class WorkOrderService {
           timedOut: !!step.timedOut, durationMs: step.durationMs,
         })),
       };
+      current.measurements = candidateMeasurements(order, result, output);
+      if (!measurementsPassed(contract, current.measurements, data.headSha)) {
+        const unknown = current.measurements.some(m => m.outcome === 'unknown');
+        current.phase = unknown ? 'blocked' : 'rework';
+        current.reason = unknown ? 'MEASUREMENT_UNCONFIRMED' : 'ORDER_METRIC_FAILED';
+        this.save(order);
+        return;
+      }
       if (!result.passed || contract.acceptance.some(c => !result.steps.some(s => s.commandId === c.checkId && s.passed))) {
         current.phase = 'rework';
         current.reason = 'ORDER_CHECK_FAILED';
@@ -367,7 +407,7 @@ export class WorkOrderService {
       headSha: current.submission?.headSha, reason: data.reason.trim(),
       outcome: current.reason ?? receipt.delivery.status,
       ...(current.verification ? { verification: current.verification } : {}),
-      reviewers: receipt.reviewers,
+      reviewers: receipt.reviewers, measurements: current.measurements,
     });
     order.current = newAttempt(owner);
     const updated = this.ctx.store.updateTaskWith(ws.id, task.id, {

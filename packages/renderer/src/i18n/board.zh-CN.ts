@@ -106,6 +106,19 @@ export const BOARD_ZH_CN: Record<keyof typeof BOARD_EN, string> = {
 
   'order.mergeBlocked': '请在委托概览中核对候选版本、追加要求和评审结果。',
 
+  'order.next.await_reproduction': '正在核对输入版本，复现后再派发。',
+  'order.blocker.ORDER_NOT_REPRODUCED': '输入版本已达到目标，未复现问题，未派发。',
+  'order.blocker.ORDER_TEST_MISSING': '输入版本缺少指定的测试文件，未派发。',
+  'order.blocker.BASELINE_UNCONFIRMED': '修前检查未得到可靠数值，未派发。',
+  'order.blocker.MEASUREMENT_UNCONFIRMED': '候选版本的指标缺失或有冲突，请核对检查输出。',
+  'order.blocker.ORDER_METRIC_FAILED': '候选版本未达到目标，请核对未通过的验收项。',
+  'order.metric.before': '修复前',
+  'order.metric.after': '候选版本',
+  'order.metric.goal': '目标',
+  'order.metric.controls': '冻结的测试文件',
+  'order.metric.version': '输入版本',
+  'order.metric.result': '实测结果',
+
   // BoardView toolbar & filters
   'board.search.placeholder': '搜索任务或反馈…',
   'board.search.aria': '筛选任务',

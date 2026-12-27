@@ -1,5 +1,5 @@
 import type {
-  OrderCompletion, OrderFile, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder,
+  OrderCompletion, OrderFile, OrderMeasurement, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import type { StoreContext } from '../context.js';
@@ -9,12 +9,13 @@ export interface OrderAttempt {
   id: string;
   owner: OrderMember;
   createdAt: string;
-  phase: 'waiting' | 'dispatching' | 'assigned' | 'checking' | 'review' | 'rework' | 'blocked';
+  phase: 'waiting' | 'baseline' | 'dispatching' | 'assigned' | 'checking' | 'review' | 'rework' | 'blocked';
   assignment?: string;
   receivedAt?: string;
   submission?: OrderCompletion & { completedAt: string };
   files?: OrderFile[];
   verification?: OrderVerification;
+  measurements?: OrderMeasurement[];
   requests: Record<string, string>;
   sendingReviewTo?: string;
   previousDeliveries?: Record<string, OrderTransport[]>;
@@ -31,6 +32,7 @@ export interface OrderRecord {
   reviewers: OrderMember[];
   targetBranch: string;
   policy: string;
+  baseline?: OrderMeasurement[];
   repoPath: string;
   reviewMode: ReviewMode;
   maxAttempts: number;

@@ -4819,6 +4819,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
   const receipt = {
     ...input, schema: '24hours.receipt.v1', attemptId, owner: { name: 'Dev', paneId: 'dev' }, workspaceId: 'ws',
     taskNumber: 12, attempt: 1, maxAttempts: 2, accepted: false, merged: false, delivery: { status: 'delivered' },
+    measurements: [{ metric: { key: 'errors', unit: 'titles', comparison: 'at_most', target: 0 }, baseline: 4, candidate: 0, outcome: 'passed' }],
     status: 'dispatched', acceptance: [{ ...input.acceptance[0], outcome: 'unknown' }], reviewers: [], requirements: [],
     artifacts: [], risks: [], blockers: ['ORDER_NOT_RECEIVED'], next: 'await_acknowledgement', targetBranch: 'main',
   };
@@ -4843,6 +4844,7 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect(calls[0]).toEqual({ path: '/api/workspaces/ws/orders', method: 'POST', body: input });
     const text = (await run('show', externalId)).output;
     expect(text).toContain('Delivery: delivered  Received: unconfirmed');
+    expect(text).toContain('Metric: errors 4 → 0 titles (≤ 0, passed)');
     expect(text).toContain('Acceptance: unconfirmed  Local merge: unconfirmed');
     expect(calls[1]).toMatchObject({ method: 'GET', path: '/api/workspaces/ws/orders/studio.7' });
     for (const action of ['start', 'ack']) {

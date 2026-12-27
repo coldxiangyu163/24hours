@@ -28,3 +28,13 @@ describe('external work order contract', () => {
     expect(() => parseWorkOrder({ ...order, ...patch })).toThrow();
   });
 });
+
+it('pins metric definitions to protected controls outside the developer file list', () => {
+  const metric = { key: 'layout', unit: 'px', comparison: 'at_most', target: 0, testFiles: ['check.js'] };
+  const parse = (value: unknown) => parseWorkOrder({ ...order, acceptance: [{ ...order.acceptance[0], metric: value }] });
+  expect(parse(metric).acceptance[0]?.metric).toEqual(metric);
+  for (const patch of [{ target: NaN }, { target: Infinity }, { key: 'a b' }, { comparison: 'weaker' }, { unit: '' },
+    { testFiles: [] }, { testFiles: ['README.md'] }, { testFiles: ['../outside'] }, { command: 'date' }]) {
+    expect(() => parse({ ...metric, ...patch })).toThrow();
+  }
+});

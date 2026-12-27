@@ -104,6 +104,19 @@ export const BOARD_EN = {
 
   'order.mergeBlocked': 'Open the work order overview to check the candidate, requirements and reviewer decisions.',
 
+  'order.next.await_reproduction': 'Checking the input version before assigning a developer.',
+  'order.blocker.ORDER_NOT_REPRODUCED': 'The input already meets the target. No assignment was sent.',
+  'order.blocker.ORDER_TEST_MISSING': 'A protected test is missing from the input version. No assignment was sent.',
+  'order.blocker.BASELINE_UNCONFIRMED': 'The control run did not produce a reliable measurement. No assignment was sent.',
+  'order.blocker.MEASUREMENT_UNCONFIRMED': 'The candidate measurement is missing or ambiguous. Inspect the check output.',
+  'order.blocker.ORDER_METRIC_FAILED': 'The candidate missed the target. Inspect the failing criteria.',
+  'order.metric.before': 'Before',
+  'order.metric.after': 'Candidate',
+  'order.metric.goal': 'Target',
+  'order.metric.controls': 'Protected tests',
+  'order.metric.version': 'Input commit',
+  'order.metric.result': 'Measurement',
+
   // BoardView toolbar & filters
   'board.search.placeholder': 'Find tasks or feedback…',
   'board.search.aria': 'Filter tasks',

@@ -1018,7 +1018,7 @@ describe('BoardView toolbar and filtering', () => {
       receivedAt: timestamp, execution: { headSha: 'b'.repeat(40), summary: 'Fix attempt', completedAt: timestamp },
       reviewers: [{ member: { paneId: review.id, name: review.name, adapterId: review.adapterId }, delivery: { status: 'not_sent' } }],
       acceptance: [{ id: 'one', checkId: 'test', description: 'Regression passes', outcome: 'failed' }],
-      requirements: [], artifacts: [], risks: ['Native platform unchecked'], blockers: ['ORDER_CHECK_FAILED'],
+      requirements: [], measurements: [], artifacts: [], risks: ['Native platform unchecked'], blockers: ['ORDER_CHECK_FAILED'],
       next: 'return_with_reason', accepted: false, merged: false, history: [], actions: ['retry'], status: 'rework',
     };
     vi.spyOn(apiClient, 'getTaskDetail').mockResolvedValue({ task, events: [], handoffs: [] });

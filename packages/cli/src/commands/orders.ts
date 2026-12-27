@@ -16,6 +16,9 @@ function summary(order: OrderReceipt) {
     'Candidate: ' + (order.candidateSha ?? 'none') + (order.merged ? '' : '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed')),
     'Execution: ' + (order.execution?.summary ?? 'unconfirmed'),
     ...order.acceptance.map(a => '[' + a.outcome + '] ' + a.description + ' (' + a.checkId + ')'),
+    ...(order.measurements ?? []).map(m => 'Metric: ' + m.metric.key + ' ' + (m.baseline ?? '?') + ' → ' +
+      (m.candidate ?? '?') + ' ' + m.metric.unit + ' (' + (m.metric.comparison === 'at_most' ? '≤' : '≥') +
+      ' ' + m.metric.target + ', ' + m.outcome + ')'),
     ...(order.verification?.steps ?? []).map(s => 'Check: ' + s.name + ' ' +
       (s.timedOut ? 'timeout' : s.passed ? 'passed' : 'failed') + ' ' + s.durationMs + 'ms'),
     ...order.reviewers.map(v => 'Review: ' + v.member.name + ' ' + (v.decision ?? v.delivery.status) +

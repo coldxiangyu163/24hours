@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Circle, CircleAlert, FileCode2, GitBranch, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
-import { canReceiveTaskPrompt, isRecord, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
+import { canReceiveTaskPrompt, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
 import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
 import { draftKey, readWindowDraft, useWindowDraft } from '../../store/windowDrafts';
 import { useAppStore } from '../../store/appStore';
@@ -132,6 +132,32 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback }: Pick<Pro
   );
 }
 
+function Measurement({ data }: { data: OrderMeasurement }) {
+  const { t, locale } = useI18n();
+  const { metric, baseline, candidate } = data;
+  const number = (value: number) => value.toLocaleString(locale, { maximumSignificantDigits: 15 });
+  const scale = Math.max(Math.abs(baseline ?? 0), Math.abs(candidate ?? 0), Math.abs(metric.target));
+  const bars = scale > 0 && (baseline ?? -1) >= 0 && (candidate === undefined || candidate >= 0);
+  const values = [
+    { label: t('order.metric.before'), value: baseline, sha: data.baseSha },
+    { label: t('order.metric.after'), value: candidate, sha: data.candidateSha },
+  ];
+  return <div className="mt-2 space-y-1.5 rounded-md bg-[var(--bg-elevated)]/50 px-3 py-2.5 text-[0.6875rem] tabular-nums" data-testid="order-metric">
+    <div className={row + ' justify-between'}>
+      <code>{metric.key}</code>
+      <span>{t('order.metric.goal')} {metric.comparison === 'at_most' ? '≤' : '≥'} {number(metric.target)} {metric.unit}</span>
+    </div>
+    {values.map(({ label, value, sha }, index) => <div className="flex items-center gap-2" key={label}>
+      <span className="w-[34%] shrink-0 @[24rem]:w-40">{label} {sha && <code title={sha} className={quiet}>{sha.slice(0, 8)}</code>}</span>
+      {bars && <div aria-hidden className="h-1.5 min-w-0 flex-1 overflow-hidden rounded bg-[var(--border-subtle)]">
+        {value !== undefined && <div className={`h-full rounded ${index ? 'bg-[var(--accent-fg)]' : 'bg-[var(--text-muted)]'}`}
+          style={{ width: (100 * (value / scale)) + '%' }} />}
+      </div>}
+      <span className="ml-auto max-w-[44%] text-right font-medium text-[var(--text-primary)]">{value === undefined ? t('order.unknown') : number(value) + ' ' + metric.unit}</span>
+    </div>)}
+  </div>;
+}
+
 function Evidence({ receipt }: { receipt: OrderReceipt }) {
   const { t } = useI18n();
   const passed = receipt.acceptance.filter(item => item.outcome === 'passed').length;
@@ -145,12 +171,15 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
           <ShieldCheck aria-hidden className="size-4 text-[var(--text-muted)]" />{t('order.criteria')}
           <span className={'ml-auto tabular-nums ' + quiet}>{passed}/{receipt.acceptance.length}</span>
         </h4>
-        {receipt.acceptance.map(c => <div className="flex items-start gap-2" key={c.id}>
+        {receipt.acceptance.map(c => <div key={c.id}>
+          <div className="flex items-start gap-2">
           <span className={'mt-0.5 shrink-0 text-[0.6875rem] font-medium ' + (c.outcome === 'passed' ? green : c.outcome === 'failed' ? amber : quiet)}>
             {t(`order.${c.outcome}`)}
           </span>
           <div className="min-w-0 flex-1">{c.description}</div>
           <code className={'max-w-[30%] truncate text-[0.6875rem] ' + quiet} title={c.checkId}>{c.checkId}</code>
+          </div>
+          {receipt.measurements?.filter(m => m.criterionId === c.id).map(m => <Measurement key={m.criterionId} data={m} />)}
         </div>)}
       </section>
       <section className="space-y-2.5 py-3">
@@ -174,6 +203,11 @@ function Evidence({ receipt }: { receipt: OrderReceipt }) {
           <span className={'ml-auto tabular-nums ' + quiet}>{receipt.artifacts.length}</span>
         </summary>
         <div className="space-y-2 pb-3">
+          <p className={caption}>{t('order.metric.version')} <code>{receipt.baseSha}</code></p>
+          {receipt.measurements?.map(m => <div key={m.criterionId}>
+            <p className={caption}>{t('order.metric.controls')} · {m.metric.key}</p>
+            {m.tests.map(f => <div key={f.path} className={row}><code>{f.path}</code><code className={'ml-auto ' + quiet} title={f.blob}>{f.blob.slice(0, 8)}</code></div>)}
+          </div>)}
           <div><p className={caption}>{t('order.files')}</p>{receipt.allowedPaths.map(path => <code key={path} className="block">{path}</code>)}</div>
           {!!receipt.artifacts.length && <div><p className={caption}>{t('order.artifacts')}</p>
             {receipt.artifacts.map(f => <div className={row} key={f.path}>

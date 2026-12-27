@@ -43,3 +43,26 @@ The pane CLI supplies its own pane ID and hook credential. Never copy a develope
 - Each repair has a new attempt ID. Keep receipts from earlier attempts for diagnosis. Only the live attempt on the checked revision can pass. At the workspace round limit, return the decision to the owner.
 - Re-check the current target and source in the existing Merge Gate. A passing receipt grants no additional merge authority. The local merge is a separate explicit operation. A pending finalization must be inspected before attempting anything else.
 - The direct flow supports single review and dual consensus. A multi-seat Advisor synthesis workspace needs a separate Advisor decision and currently declines direct intake. Adaptive review still requires its existing per-commit decision.
+
+## Measured regression
+
+For a bug with a reproducible UI or performance symptom, add an optional metric to a criterion. This example counts saved titles that differ from an independent fixture.
+
+```json
+{
+  "id": "save",
+  "description": "Every saved title matches the expected text.",
+  "checkId": "composer",
+  "metric": {
+    "key": "incorrect_titles",
+    "unit": "titles",
+    "comparison": "at_most",
+    "target": 0,
+    "testFiles": ["test/check-saved-titles.mjs"]
+  }
+}
+```
+
+The mandatory workspace command must print one complete line such as `24H_METRIC incorrect_titles 4` on stdout. The daemon runs this check on the pristine task checkout before sending a prompt. It records a reproducible failure only with an observed number outside the target and exit 0 or 1. Keep stdout short. Duplicate markers, truncated output, timeouts, missing files and unrelated failures do not establish a baseline. A candidate must pass the same configured check and meet the limit. `at_least` reverses the comparison for throughput or coverage. The check itself determines the measurement method.
+
+The receipt includes each protected file's Git blob, both observed numbers and their commit IDs. The whole candidate history must stay within the allowed files. Protect the runner, assertions and input fixtures. A check can still be incomplete or misleading. Reviewers must independently inspect the behavior and remaining risks.

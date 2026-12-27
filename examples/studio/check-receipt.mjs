@@ -25,6 +25,13 @@ const accepted = Boolean((current || local) && r.accepted === true && r.accepted
   r.execution?.headSha === sha && r.verification?.headSha === sha && r.verification.passed === true &&
   order.acceptance.length && order.acceptance.every(c => r.acceptance.some(a =>
     a.id === c.id && a.checkId === c.checkId && a.outcome === 'passed')) &&
+  order.acceptance.every(c => !c.metric || r.measurements?.some(m =>
+    m.criterionId === c.id && m.baseSha === order.baseSha && m.candidateSha === sha && m.outcome === 'passed' &&
+    Number.isFinite(m.baseline) && Number.isFinite(m.candidate) && m.metric.key === c.metric.key &&
+    m.metric.unit === c.metric.unit && m.metric.target === c.metric.target && m.metric.comparison === c.metric.comparison &&
+    (c.metric.comparison === 'at_most' ? m.baseline > c.metric.target && m.candidate <= c.metric.target :
+      c.metric.comparison === 'at_least' && m.baseline < c.metric.target && m.candidate >= c.metric.target) &&
+    c.metric.testFiles.every(path => m.tests.some(t => t.path === path && /^[0-9a-f]{40}$/.test(t.blob))))) &&
   order.reviewerPaneIds.length && order.reviewerPaneIds.every(pane => pane !== r.owner.paneId &&
     r.reviewers.some(v => v.member.paneId === pane && v.headSha === sha && v.decision === 'approved')) &&
   r.artifacts.length && r.artifacts.every(f => order.allowedPaths.includes(f.path)) && !r.scopeViolations?.length &&

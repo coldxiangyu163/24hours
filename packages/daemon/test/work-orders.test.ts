@@ -20,7 +20,7 @@ function commit(cwd: string, content: string, path = 'text.txt') {
   return git(cwd, 'rev-parse', 'HEAD');
 }
 
-async function setup(dual = false) {
+async function setup(dual = false, measureSource?: string) {
   const root = mkdtempSync(join(tmpdir(), '24h-orders-'));
   const repo = join(root, 'repo');
   const daemon = await startDaemonServer({
@@ -35,12 +35,16 @@ async function setup(dual = false) {
   git(repo, 'init', '-b', 'main');
   git(repo, 'config', 'user.name', 'Order Test');
   git(repo, 'config', 'user.email', 'order@24hours.local');
+  if (measureSource) {
+    writeFileSync(join(repo, 'measure.cjs'), measureSource);
+    git(repo, 'add', 'measure.cjs');
+  }
   const baseSha = commit(repo, 'initial');
   const { store, ptyManager } = daemon;
   const ws = store.createWorkspace({
     name: 'Orders', repoPath: repo, worktreeBaseDir: join(root, 'trees'), panes: [], worktreeEnabled: true, defaultBranch: 'main',
     mergeAuthority: 'human', reviewMode: dual ? 'dual_consensus' : 'single', maxReviewRounds: 3,
-    verifyCommands: [{ id: 'fixed', name: 'Regression', command: 'git grep -q fixed -- text.txt' }],
+    verifyCommands: [{ id: 'fixed', name: 'Regression', command: measureSource ? 'node measure.cjs' : 'git grep -q fixed -- text.txt' }],
   })!;
   const pane = (role: 'dev' | 'review', name: string) => {
     const created = store.createPane(ws.id, { name, role, adapterId: 'pi' })!;
@@ -52,6 +56,9 @@ async function setup(dual = false) {
     schema: ORDER_SCHEMA, externalId: 'studio.slot-7', executor: '24hours', baseSha, goal: 'Repair the fixture',
     allowedPaths: ['text.txt'], developerPaneId: first, reviewerPaneIds: dual ? [reviewer, pane('review', 'Review B')] : [reviewer],
     acceptance: [{ id: 'a', checkId: 'fixed', description: 'The regression passes.' }],
+  };
+  if (measureSource) order.acceptance[0]!.metric = {
+    key: 'incorrect', unit: 'titles', comparison: 'at_most', target: 0, testFiles: ['measure.cjs'],
   };
   const path = API_ROUTES.order(ws.id, order.externalId);
   async function call(url: string, body?: unknown, actor?: string, method = body ? 'POST' : 'GET') {
@@ -290,5 +297,82 @@ describe('bounded external work orders', () => {
     expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(4);
     f.deliver(after.reviewers[1]!.delivery.id);
     expect((await f.action('review', approval, b!.member.paneId)).data.accepted).toBe(true);
+  });
+
+  it('freezes the control, requires measured improvement even on exit 0, and keeps the same baseline across attempts', async () => {
+    const f = await setup(false, `
+      const text = require('node:fs').readFileSync('text.txt', 'utf8');
+      console.log('24H_METRIC incorrect ' + (text === 'initial' ? 4 : text === 'partial' ? 2 : 0));
+      process.exitCode = text === 'initial' ? 1 : 0;
+    `);
+    const first = (await f.intake()).data;
+    expect(first.measurements).toMatchObject([{
+      baseline: 4, baselineExitCode: 1, baseSha: f.order.baseSha, outcome: 'reproduced',
+      tests: [{ path: 'measure.cjs', blob: git(f.repo, 'rev-parse', 'HEAD:measure.cjs') }],
+    }]);
+    const checkout = await f.receive(first);
+    const partial = commit(checkout, 'partial');
+    const submit = async (attemptId: string, headSha: string) => (await f.action('submit', {
+      attemptId, headSha, summary: 'New candidate', risks: [],
+    }, f.first)).data;
+    const failed = await submit(first.attemptId, partial);
+    expect(failed).toMatchObject({
+      status: 'rework', accepted: false, verification: { passed: true }, acceptance: [{ outcome: 'failed' }],
+      measurements: [{ baseline: 4, candidate: 2, candidateSha: partial, outcome: 'failed' }],
+    });
+    expect(f.store.countHandoffs(f.ws.id, { taskId: first.taskId })).toBe(1);
+    const next = (await f.action('retry', { attemptId: first.attemptId, reason: 'Two incorrect titles remain.' })).data;
+    expect(next.measurements).toEqual(first.measurements);
+    expect(next.history[0]!.measurements).toEqual(failed.measurements);
+    await f.receive(next);
+    const headSha = commit(checkout, 'fixed');
+    const submitted = await submit(next.attemptId, headSha);
+    expect(submitted).toMatchObject({ status: 'review', accepted: false,
+      measurements: [{ baseline: 4, candidate: 0, candidateSha: headSha, outcome: 'passed' }] });
+    f.deliver(submitted.reviewers[0]!.delivery.id);
+    const accepted = (await f.action('review', {
+      attemptId: next.attemptId, decision: 'approved', summary: 'Confirmed the full control', headSha,
+    }, f.reviewer)).data;
+    expect(accepted).toMatchObject({ status: 'accepted', accepted: true, acceptance: [{ outcome: 'passed' }] });
+  });
+
+  it.each([
+    ['already passing', 'console.log("24H_METRIC incorrect 0")', 'ORDER_NOT_REPRODUCED'],
+    ['no metric', 'console.error("24H_METRIC incorrect 1")', 'BASELINE_UNCONFIRMED'],
+    ['invalid exit', 'console.log("24H_METRIC incorrect 3");process.exitCode=9', 'BASELINE_UNCONFIRMED'],
+    ['ambiguous', 'console.log("24H_METRIC incorrect 1");console.log("24H_METRIC incorrect 2")', 'BASELINE_UNCONFIRMED'],
+    ['truncated', 'console.log("x".repeat(75000));console.log("24H_METRIC incorrect 1")', 'BASELINE_UNCONFIRMED'],
+  ])('does not send developer work for a control that is %s', async (_, source, expected) => {
+    const f = await setup(false, source);
+    const first = (await f.intake()).data;
+    expect(first).toMatchObject({ delivery: { status: 'not_sent' }, accepted: false, actions: [], blockers: expect.arrayContaining([expected]) });
+    expect((await f.intake()).data.attemptId).toBe(first.attemptId);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: first.taskId })).toBe(0);
+  });
+
+  it('distinguishes a control that writes uncommitted files from a moved input branch', async () => {
+    const f = await setup(false, 'require("node:fs").writeFileSync("report.txt", "result"); console.log("24H_METRIC incorrect 3")');
+    const held = (await f.intake()).data;
+    expect(held.status).toBe('blocked');
+    expect(held.blockers).toContain('WORKTREE_DIRTY');
+    expect(held.blockers).not.toContain('ORDER_BASE_CHANGED');
+    expect(f.store.countHandoffs(f.ws.id, { taskId: held.taskId })).toBe(0);
+  });
+
+  it('treats a missing protected fixture and a missing candidate measurement as unverified', async () => {
+    const f = await setup(false, `
+      if (require('node:fs').readFileSync('text.txt', 'utf8') === 'initial') console.log('24H_METRIC incorrect 2');
+    `);
+    const bad = structuredClone(f.order);
+    bad.externalId = 'missing-fixture';
+    bad.acceptance[0]!.metric!.testFiles = ['missing.test.js'];
+    const held = (await f.intake(bad)).data;
+    expect(held).toMatchObject({ status: 'blocked', blockers: expect.arrayContaining(['ORDER_TEST_MISSING']) });
+    const receipt = (await f.intake()).data;
+    const checkout = await f.receive(receipt);
+    const headSha = commit(checkout, 'changed');
+    const result = (await f.action('submit', { attemptId: receipt.attemptId, headSha, summary: 'Changed', risks: [] }, f.first)).data;
+    expect(result).toMatchObject({ status: 'unknown', actions: [], accepted: false, acceptance: [{ outcome: 'unknown' }] });
+    expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(1);
   });
 });

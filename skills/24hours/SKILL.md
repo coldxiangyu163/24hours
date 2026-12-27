@@ -33,6 +33,8 @@ An assignment containing a business ID and an attempt ID belongs to the orders w
 
 - If a single review request was withdrawn or failed before writing, only external intake may use `24h orders retry-review <id> <undelivered-handoff-id> --attempt <id>` when that exact vote has `canRedeliver: true`. This preserves existing votes. For a replacement developer or pending work use only the actions advertised by the receipt. Unknown outcomes are never an invitation to send a second prompt.
 
+- An optional criterion `metric` requires a real control run before the first assignment. Use a mandatory configured check that prints one `24H_METRIC <key> <number>` line on stdout. Keep its listed `testFiles` outside `allowedPaths`. The receipt shows the actual baseline, candidate, target and Git blobs. A missing, ambiguous or truncated signal cannot pass. A passing control means the issue was not reproduced and no developer receives it.
+
 ## Role Playbooks
 
 ### Shared Review Boundary & Anti-Overengineering Rules
