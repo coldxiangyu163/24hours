@@ -54,7 +54,6 @@ import {
 } from '../repoConfig.js';
 import {
   asOptionalNumber,
-  asOptionalString,
   asTrimmedOptionalString,
   mapPane,
   mapPatrol,

@@ -10,7 +10,6 @@ import type {
 } from './domain.js';
 import type {
   CreatePaneRequest,
-  CreateWorkspaceRequest,
   UpdatePaneRequest,
   UpdateWorkspaceRequest,
 } from './api.js';

@@ -19,7 +19,6 @@ import {
   type TeamDraftPane,
   type TeamDraftPatrolReasonCode,
   type TeamDraftRolePrompt,
-  type TeamDraftSectionId,
   type VerifyCommandConfig,
   type WorkspaceConfig,
 } from '@24hours/shared';

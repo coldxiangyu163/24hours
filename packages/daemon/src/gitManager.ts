@@ -45,7 +45,6 @@ import {
   type TaskDiffResponse,
   type TaskReviewDecision,
   type TaskReviewScope,
-  type TaskVerificationDecision,
   type VerifyRunResult,
   type VerifyStepResult,
   type WorkspaceConfig,

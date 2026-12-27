@@ -29,6 +29,8 @@ Each invocation creates an isolated local Git repository, an in-memory daemon on
 node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" < receipt.json
 ```
 
+To reject late or conflicting deliveries, pass the most recent previously observed raw receipt as the third argument. For example, run `node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" known-receipt.json < receipt.json`. The consumer checks revision, observation time, attempt lineage, owner, candidate and recorded merge identity. Keep raw receipts from the authenticated daemon. This offline comparison cannot tell whether the server has advanced beyond both files. Fetch a new receipt before making any decision.
+
 The optional offline consumer exits 0 for verified acceptance, 2 for work still open or blocked, and 1 for invalid input. It never sends a message or performs a merge. An accepted result can still have uncovered risks. Look at `risks`, `requirements`, `artifacts` and the decision summaries. Re-read before acting since another commit, changed checks or a new requirement can invalidate acceptance. A historical local merge records its target and commit even if the branch later moves.
 
 ## Protocol

@@ -1,3 +1,4 @@
+import { DELIVERY_EN } from './delivery.en';
 import { BOARD_EN } from './board.en';
 import { COMMON_EN } from './common.en';
 import { PANES_EN } from './panes.en';
@@ -12,6 +13,7 @@ export const EN_MESSAGES = {
   ...SETTINGS_EN,
   ...PANES_EN,
   ...BOARD_EN,
+  ...DELIVERY_EN,
   ...PATROLS_EN,
   ...COMMON_EN,
 } as const;

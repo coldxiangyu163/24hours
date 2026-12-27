@@ -1,3 +1,4 @@
+import { DELIVERY_ZH_CN } from './delivery.zh-CN';
 import { BOARD_ZH_CN } from './board.zh-CN';
 import { COMMON_ZH_CN } from './common.zh-CN';
 import type { TranslationKey } from './en';
@@ -13,6 +14,7 @@ export const ZH_CN_MESSAGES: Record<TranslationKey, string> = {
   ...SETTINGS_ZH_CN,
   ...PANES_ZH_CN,
   ...BOARD_ZH_CN,
+  ...DELIVERY_ZH_CN,
   ...PATROLS_ZH_CN,
   ...COMMON_ZH_CN,
 };

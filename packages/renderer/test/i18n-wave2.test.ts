@@ -45,6 +45,8 @@ vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/addon-webgl', () => ({ WebglAddon: class {} }));
 
 import { EN_MESSAGES, ZH_CN_MESSAGES, type TranslationKey } from '../src/i18n';
+import { DELIVERY_EN } from '../src/i18n/delivery.en';
+import { DELIVERY_ZH_CN } from '../src/i18n/delivery.zh-CN';
 import { BOARD_EN } from '../src/i18n/board.en';
 import { BOARD_ZH_CN } from '../src/i18n/board.zh-CN';
 import { COMMON_EN } from '../src/i18n/common.en';
@@ -217,7 +219,7 @@ function makePatrolRun(overrides: Partial<PatrolRun> & { id: string }): PatrolRu
 }
 
 describe('Wave 2 i18n full-app dictionary integrity', () => {
-  it('enforces zero key collisions across all 7 domain modules and 100% EN/zh-CN key + placeholder parity', () => {
+  it('enforces zero key collisions across all domain modules and 100% EN/zh-CN key + placeholder parity', () => {
     const domainModules: Array<{
       name: string;
       en: Record<string, string>;
@@ -227,6 +229,7 @@ describe('Wave 2 i18n full-app dictionary integrity', () => {
       { name: 'settings', en: SETTINGS_EN, zh: SETTINGS_ZH_CN },
       { name: 'panes', en: PANES_EN, zh: PANES_ZH_CN },
       { name: 'board', en: BOARD_EN, zh: BOARD_ZH_CN },
+      { name: 'delivery', en: DELIVERY_EN, zh: DELIVERY_ZH_CN },
       { name: 'patrols', en: PATROLS_EN, zh: PATROLS_ZH_CN },
       { name: 'common', en: COMMON_EN, zh: COMMON_ZH_CN },
       { name: 'teamDraft', en: TEAM_DRAFT_EN, zh: TEAM_DRAFT_ZH_CN },
