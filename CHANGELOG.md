@@ -43,6 +43,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Preserve fonts, icons, styles and package resolution when the source checkout path contains a URL fragment delimiter. Web, Electron and Vitest use the same temporary path handling.
+
 - Link workspace commands during a clean dependency install. The source launchers use their own build and report a missing build before the CLI or daemon runs.
 
 - Prevent the offline studio example from reporting verified acceptance when evidence is absent or contradictory. Return evidence gaps for inspection.
