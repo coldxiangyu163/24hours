@@ -9,64 +9,133 @@ if (!file || !workspaceId) throw new Error('Use: node check-receipt.mjs <order.j
 const order = JSON.parse(readFileSync(file, 'utf8'));
 const r = JSON.parse(await text(stdin));
 const sha = r.candidateSha;
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const id = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/.test(value);
+const commit = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+const timestamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
+  new Date(value).toISOString() === value;
+const sequence = (...times) => times.every((v, i) => timestamp(v) && (!i || times[i - 1] <= v));
+const distinct = (items, get) => Array.isArray(items) && items.every(v => nonempty(get(v))) &&
+  new Set(items.map(get)).size === items.length;
+const sameSet = (a, b) => distinct(a, x => x) && distinct(b, x => x) &&
+  a.length === b.length && a.every(v => b.includes(v));
+
 const matches = order.schema === '24hours.order.v1' && order.executor === '24hours' &&
   r.schema === '24hours.receipt.v1' && r.executor === order.executor &&
-  workspaceId === r.workspaceId && r.externalId === order.externalId && r.baseSha === order.baseSha &&
-  r.taskId && r.attemptId && r.goal === order.goal.trim() && Number.isSafeInteger(r.revision) && r.revision > 0 &&
-  Number.isFinite(Date.parse(r.observedAt)) && Number.isSafeInteger(r.attempt) && r.attempt === r.history?.length + 1 &&
+  workspaceId === r.workspaceId && id(r.externalId) && r.externalId === order.externalId && r.baseSha === order.baseSha &&
+  id(r.taskId) && id(r.attemptId) && id(r.owner?.paneId) && nonempty(r.targetBranch) && commit(order.baseSha) &&
+  r.goal === order.goal.trim() && Number.isSafeInteger(r.revision) && r.revision > 0 &&
+  timestamp(r.observedAt) && Number.isSafeInteger(r.attempt) && Array.isArray(r.history) && r.attempt === r.history.length + 1 &&
+  distinct([...r.history, r], a => a.attemptId) && r.history.every((h, i) => h.attempt === i + 1 && id(h.owner)) &&
   (r.attempt === 1 ? r.owner?.paneId : r.history[0].owner) === order.developerPaneId &&
-  JSON.stringify([...order.allowedPaths].sort()) === JSON.stringify(r.allowedPaths);
+  sameSet(order.allowedPaths, r.allowedPaths);
 if (!matches) throw new Error('Unknown or mismatched receipt. Read the original order again.');
 
+const prior = previousFile ? JSON.parse(readFileSync(previousFile, 'utf8')) : undefined;
 if (previousFile) {
-  const prior = JSON.parse(readFileSync(previousFile, 'utf8'));
   const same = prior.attempt === r.attempt;
   const lineage = same ? r : r.history[prior.attempt - 1];
-  const timestamp = Date.parse(prior.observedAt);
+  const observed = Date.parse(prior.observedAt);
   if (prior.schema !== r.schema || prior.externalId !== r.externalId || prior.workspaceId !== r.workspaceId ||
       prior.taskId !== r.taskId || prior.baseSha !== r.baseSha || prior.targetBranch !== r.targetBranch ||
       !Number.isSafeInteger(prior.revision) || prior.revision > r.revision ||
       !Number.isSafeInteger(prior.attempt) || prior.attempt < 1 || prior.attempt > r.attempt ||
-      !Number.isFinite(timestamp) || timestamp > Date.parse(r.observedAt) ||
+      !timestamp(prior.observedAt) || observed > Date.parse(r.observedAt) ||
       prior.attemptId !== lineage?.attemptId || prior.owner?.paneId !== (same ? r.owner?.paneId : lineage.owner) ||
       (prior.candidateSha && prior.candidateSha !== (same ? sha : lineage.headSha)) ||
       (prior.merged && (!r.merged || prior.mergeReceipt?.mergedSha !== r.mergeReceipt?.mergedSha)) ||
-      (timestamp === Date.parse(r.observedAt) && prior.revision === r.revision && prior.accepted !== r.accepted)) {
+      (observed === Date.parse(r.observedAt) && prior.revision === r.revision && prior.accepted !== r.accepted)) {
     throw new Error('Stale or conflicting receipt. Query the authoritative order again.');
   }
 }
 
-const local = r.merged === true && r.status === 'merged' && r.mergeReceipt?.pushed === false &&
-  r.mergeReceipt.taskId === r.taskId && r.mergeReceipt.targetBefore === order.baseSha &&
-  r.mergeReceipt.headSha === sha && r.mergeReceipt.targetBranch === r.targetBranch &&
-  r.mergeReceipt.checks?.verification === 'passed' && r.mergeReceipt.checks?.review === 'approved' &&
-  /^[0-9a-f]{40}$/.test(r.mergeReceipt.mergedSha);
-const current = r.status === 'accepted' && r.merged === false && r.currentHeadSha === sha;
-const accepted = Boolean((current || local) && r.accepted === true && r.acceptedAt && !r.blockers.length &&
-  r.receivedAt && r.delivery.status === 'delivered' && /^[0-9a-f]{40}$/.test(sha) &&
-  r.execution?.headSha === sha && r.verification?.headSha === sha && r.verification.passed === true &&
-  order.acceptance.length && order.acceptance.every(c => r.acceptance.some(a =>
-    a.id === c.id && a.checkId === c.checkId && a.description === c.description.trim() && a.outcome === 'passed') &&
-    r.verification.steps.some(s => s.id === c.checkId && s.passed && s.exitCode === 0 && !s.timedOut)) &&
-  order.acceptance.every(c => !c.metric || r.measurements?.some(m =>
-    m.criterionId === c.id && m.baseSha === order.baseSha && m.candidateSha === sha && m.outcome === 'passed' &&
-    Number.isFinite(m.baseline) && Number.isFinite(m.candidate) && m.metric.key === c.metric.key &&
-    m.metric.unit === c.metric.unit.trim() && m.metric.target === c.metric.target && m.metric.comparison === c.metric.comparison &&
-    (c.metric.comparison === 'at_most' ? m.baseline > c.metric.target && m.candidate <= c.metric.target :
-      c.metric.comparison === 'at_least' && m.baseline < c.metric.target && m.candidate >= c.metric.target) &&
-    c.metric.testFiles.every(path => m.tests.some(t => t.path === path && /^[0-9a-f]{40}$/.test(t.blob))))) &&
-  order.reviewerPaneIds.length && order.reviewerPaneIds.length === r.reviewers.length && order.reviewerPaneIds.every(pane => pane !== r.owner.paneId &&
-    r.reviewers.some(v => v.member.paneId === pane && v.headSha === sha && v.decision === 'approved' &&
-      v.delivery?.status === 'delivered' && v.recordedAt)) &&
-  (order.advisorPaneId ? r.synthesis?.member?.paneId === order.advisorPaneId && r.synthesis.decision === 'approved' &&
-    r.synthesis.headSha === sha && r.synthesis.delivery?.status === 'delivered' : !r.synthesis) &&
-  r.artifacts.length && r.artifacts.every(f => order.allowedPaths.includes(f.path)) && !r.scopeViolations?.length &&
-  r.requirements.every(q => q.kind !== 'requirement' || (q.covered && q.headSha === sha && q.evidence)));
-const uncertain = !accepted && (r.accepted || r.status === 'accepted' || r.status === 'merged' || r.merged);
+// These checks establish consistency within the supplied snapshots. Only the daemon can check live Git state.
+function sameMetric(a, b) {
+  if (a === undefined || b === undefined) return a === b;
+  return a && b && a.key === b.key && a.unit.trim() === b.unit && a.comparison === b.comparison &&
+    Number.isFinite(a.target) && a.target === b.target && sameSet(a.testFiles, b.testFiles);
+}
+
+function measured(criterion) {
+  const expected = criterion.metric;
+  const m = r.measurements.find(item => item.criterionId === criterion.id);
+  if (!m || m.outcome !== 'passed' || m.baseSha !== order.baseSha || m.candidateSha !== sha ||
+      !sameMetric(expected, m.metric) || ![0, 1].includes(m.baselineExitCode) ||
+      !Number.isFinite(m.baseline) || !Number.isFinite(m.candidate) ||
+      !Array.isArray(m.tests) || !expected.testFiles.length ||
+      !sameSet(expected.testFiles, m.tests.map(t => t.path)) ||
+      m.tests.some(t => !commit(t.blob) || order.allowedPaths.includes(t.path))) return false;
+  // The original test files and measured baseline stay fixed across attempts and observations.
+  for (const source of [...r.history, prior]) {
+    const original = source?.measurements?.find(item => item.criterionId === criterion.id);
+    if (original && (original.baseSha !== m.baseSha || original.baseline !== m.baseline ||
+        !sameMetric(expected, original.metric) || original.tests?.length !== m.tests.length ||
+        !m.tests.every(t => original.tests.some(o => o.path === t.path && o.blob === t.blob)))) return false;
+  }
+  return expected.comparison === 'at_most' ? m.baseline > expected.target && m.candidate <= expected.target :
+    expected.comparison === 'at_least' && m.baseline < expected.target && m.candidate >= expected.target;
+}
+
+const merge = r.mergeReceipt;
+const local = r.merged === true && r.status === 'merged' && merge?.ok === true && merge.pushed === false &&
+  merge.taskId === r.taskId && merge.targetBefore === order.baseSha && merge.headSha === sha && commit(sha) &&
+  merge.targetBranch === r.targetBranch && nonempty(merge.sourceBranch) && ['human', 'advisor'].includes(merge.mergedBy) &&
+  ['merge', 'squash', 'ff-only'].includes(merge.strategy) && (merge.strategy !== 'ff-only' || merge.mergedSha === sha) &&
+  commit(merge.mergedSha) && merge.mergedSha !== order.baseSha && sequence(merge.mergedAt, r.observedAt);
+const current = r.status === 'accepted' && r.merged === false && !merge && commit(sha) && r.currentHeadSha === sha;
+const delivered = transport => id(transport?.id) && transport.status === 'delivered';
+const approved = vote => vote?.decision === 'approved' && vote.headSha === sha && nonempty(vote.summary) &&
+  delivered(vote.delivery) && sequence(r.verification?.finishedAt, vote.delivery.at, vote.recordedAt, r.acceptedAt);
+const checks = r.verification?.steps;
+const reviewers = Array.isArray(r.reviewers) ? r.reviewers : [];
+const gaps = [];
+const requireProof = (key, ok) => { if (!ok) gaps.push(key); };
+const claimed = r.accepted === true || r.merged === true || !!merge || ['accepted', 'merged'].includes(r.status);
+
+if (claimed) {
+  requireProof('revision', (current || local) && r.accepted === true && Array.isArray(r.blockers) && !r.blockers.length &&
+    Number.isSafeInteger(r.maxAttempts) && r.attempt <= r.maxAttempts &&
+    !r.history.some(h => h.headSha === sha) && !r.repeatedCandidate && sha !== order.baseSha);
+  requireProof('assignment', delivered(r.delivery) && sequence(r.delivery.at, r.receivedAt, r.execution?.completedAt));
+  requireProof('submission', r.execution?.headSha === sha && nonempty(r.execution?.summary) &&
+    Array.isArray(r.risks) && r.risks.every(nonempty));
+  requireProof('checks', r.verification?.headSha === sha && id(r.verification?.id) && r.verification.passed === true &&
+    sequence(r.execution?.completedAt, r.verification.finishedAt, r.acceptedAt, r.observedAt) &&
+    distinct(checks, step => step.id) && distinct(order.acceptance, c => c.id) && order.acceptance.length &&
+    distinct(r.acceptance, a => a.id) && r.acceptance.length === order.acceptance.length &&
+    order.acceptance.every(c => r.acceptance.some(a => a.id === c.id && a.checkId === c.checkId &&
+      a.description === c.description.trim() && sameMetric(c.metric, a.metric) && a.outcome === 'passed') &&
+      checks.some(s => s.id === c.checkId && s.passed === true && s.exitCode === 0 && s.timedOut === false)));
+  const metrics = order.acceptance.filter(c => c.metric);
+  requireProof('measurements', distinct(r.measurements, m => m.criterionId) &&
+    r.measurements.length === metrics.length && metrics.every(measured));
+  const votes = [...reviewers, ...(r.synthesis ? [r.synthesis] : [])];
+  requireProof('review', order.reviewerPaneIds.length && sameSet(order.reviewerPaneIds, reviewers.map(v => v.member.paneId)) &&
+    (order.advisorPaneId ? r.synthesis?.member?.paneId === order.advisorPaneId &&
+      reviewers.every(v => sequence(v.recordedAt, r.synthesis.delivery?.at)) : !r.synthesis) &&
+    distinct([r.delivery, ...votes.map(v => v.delivery)], d => d?.id) &&
+    distinct([r.owner, ...votes.map(v => v.member)], member => member.paneId) &&
+    votes.every(v => v.member.paneId !== order.developerPaneId && approved(v)));
+  requireProof('artifacts', distinct(r.artifacts, f => f.path) && r.artifacts.length &&
+    r.artifacts.every(f => order.allowedPaths.includes(f.path) && (f.change === 'delete' ? f.blob === undefined :
+      ['add', 'modify'].includes(f.change) && commit(f.blob))) &&
+    (r.scopeViolations === undefined || Array.isArray(r.scopeViolations) && !r.scopeViolations.length));
+  requireProof('requirements', distinct(r.requirements, q => q.id) && r.requirements.every(q => nonempty(q.text) &&
+    (q.kind === 'suggestion' || q.kind === 'requirement' && q.covered === true && q.headSha === sha && nonempty(q.evidence))) &&
+    (prior?.requirements ?? []).every(old => old.kind !== 'requirement' ||
+      r.requirements.some(q => q.kind === 'requirement' && q.id === old.id && q.text === old.text)));
+  if (r.merged || r.status === 'merged' || merge) {
+    requireProof('merge', local && sequence(r.acceptedAt, merge.mergedAt) &&
+      merge.checks?.verification === 'passed' && merge.checks?.review === 'approved' &&
+      Array.isArray(r.requirements) && merge.checks.requirements === r.requirements.filter(q => q.kind === 'requirement').length);
+  }
+}
+const accepted = claimed && !gaps.length;
+const uncertain = claimed && !accepted;
 console.log(JSON.stringify({
   externalId: r.externalId, workspaceId, taskId: r.taskId, attemptId: r.attemptId, owner: r.owner.paneId,
   revision: r.revision, attempt: r.attempt, observedAt: r.observedAt, candidateSha: sha, accepted, merged: local,
   status: uncertain ? 'unknown' : r.status,
-  next: uncertain ? 'inspect_without_resending' : r.next, risks: r.risks, blockers: r.blockers,
+  next: uncertain ? 'inspect_without_resending' : r.next, risks: r.risks, blockers: r.blockers, evidenceGaps: gaps,
 }, null, 2));
 if (!accepted) process.exitCode = 2;

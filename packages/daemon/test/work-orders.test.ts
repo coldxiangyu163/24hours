@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -376,6 +376,29 @@ describe('bounded external work orders', () => {
       attemptId: next.attemptId, decision: 'approved', summary: 'Confirmed the full control', headSha,
     }, f.reviewer)).data;
     expect(accepted).toMatchObject({ status: 'accepted', accepted: true, acceptance: [{ outcome: 'passed' }] });
+
+    // Exercise the standalone studio reader against daemon output, including conflicting copies.
+    const file = join(f.daemon.dataDir, 'order.json'), previous = join(f.daemon.dataDir, 'previous.json');
+    writeFileSync(file, JSON.stringify(f.order));
+    writeFileSync(previous, JSON.stringify(failed));
+    const inspect = (receipt: OrderReceipt, status: number) => {
+      const result = spawnSync(process.execPath, [join(import.meta.dirname, '../../../examples/studio/check-receipt.mjs'),
+        file, f.ws.id, previous], { input: JSON.stringify(receipt), encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(status);
+      return JSON.parse(result.stdout);
+    };
+    expect(inspect(accepted, 0)).toMatchObject({ accepted: true, merged: false, evidenceGaps: [] });
+    const conflict = structuredClone(accepted);
+    conflict.delivery.id = undefined;
+    conflict.artifacts[0]!.blob = undefined;
+    conflict.measurements[0]!.tests[0]!.blob = 'a'.repeat(40);
+    conflict.reviewers[0]!.recordedAt = 'missing';
+    conflict.verification!.steps.push({ ...conflict.verification!.steps[0]!, passed: false });
+    conflict.requirements.push({ id: 'new', text: 'Confirm', kind: 'requirement', covered: true, headSha, evidence: ' ' });
+    expect(inspect(conflict, 2)).toMatchObject({
+      accepted: false, status: 'unknown', next: 'inspect_without_resending',
+      evidenceGaps: expect.arrayContaining(['assignment', 'checks', 'measurements', 'review', 'artifacts', 'requirements']),
+    });
   });
 
   it.each([

@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Open **Delivery** for accepted candidates, local merge receipts, pending decisions, team availability, project memory and a 24-hour or seven-day audit. Choose it as the start view for one workspace.
 - Create a scoped development order or import a studio document. Pin the input commit, check IDs, independent reviewers and permitted files. Inspect measured regressions, risks and human decisions across attempts.
+- Search older orders and plans by business ID, goal, task number or reserved step ID. Review queued assignments separately from active work and requests for confirmation.
 - Validate dependency plans without dispatching. Explicitly opt into advancing one step after a matching local merge, or control each step manually.
 - Use the `orders`, `plans`, `resources`, `memory` and `delivery` CLI commands. Try the [disposable local example](examples/studio/README.md) without a model account.
 
@@ -40,6 +41,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Load the terminal when a workspace mounts, keeping setup and connection recovery independent of xterm.
 
 ### Fixed
+
+- Prevent the offline studio example from reporting verified acceptance when evidence is absent or contradictory. Return evidence gaps for inspection.
 
 - Read real patrol dry-run responses from the preview envelope. A preview still executes the configured probe.
 - Preserve versions and decimal numbers while stripping common Chinese list markers and nested Markdown checkboxes in batch task creation.

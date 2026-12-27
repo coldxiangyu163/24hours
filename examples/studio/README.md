@@ -47,6 +47,8 @@ To reject late or conflicting deliveries, pass the most recent previously observ
 
 The optional offline consumer exits 0 for verified acceptance, 2 for work still open or blocked, and 1 for invalid input. It never sends a message or performs a merge. An accepted result can still have uncovered risks. Look at `risks`, `requirements`, `artifacts` and the decision summaries. Re-read before acting since another commit, changed checks or a new requirement can invalidate acceptance. A historical local merge records its target and commit even if the branch later moves.
 
+If a receipt claims success but the evidence disagrees, the reader returns `status: "unknown"` and names missing or conflicting facts in `evidenceGaps`. For example, duplicate check results, a changed baseline file or missing review timestamps invalidate acceptance. A durable local merge may still be recorded even if its acceptance evidence is incomplete. Treat only exit code 0 and `accepted: true` as verified. This is a consistency check on authenticated snapshots. It cannot authenticate an edited file, prove another model ran or inspect the live checkout.
+
 ## Protocol
 
 All endpoints are under `/api/workspaces/{workspaceId}/orders`. Use the same daemon authentication as other workspace requests. URL-encode IDs. POST bodies are JSON. A successful HTTP response returns a [receipt](../../packages/shared/src/orders.ts), even when the order is waiting or needs repairs.
