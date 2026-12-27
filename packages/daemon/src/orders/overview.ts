@@ -1,4 +1,5 @@
-import type { DeliveryItem, DeliveryMerge, DeliveryOverview, DeliveryPlan, WorkspaceConfig } from '@24hours/shared';
+import { DELIVERY_RECORD_PAGE_SIZE } from '@24hours/shared';
+import type { DeliveryItem, DeliveryMerge, DeliveryOverview, DeliveryPlan, DeliveryRecords, OrderReceipt, WorkspaceConfig } from '@24hours/shared';
 import { patrolSignals } from '../patrolEngine.js';
 import { buildWorkspaceDigest } from '../digest.js';
 import { DaemonHttpError } from '../errors.js';
@@ -20,24 +21,21 @@ async function readBatches<T, R>(items: T[], read: (item: T) => Promise<R>) {
   return result;
 }
 
-export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, sinceHours: 24 | 168): Promise<DeliveryOverview> {
-  const orders = new WorkOrderService(ctx);
+function summarizeOrder(r: OrderReceipt): DeliveryItem {
+  return {
+    externalId: r.externalId, taskId: r.taskId, taskNumber: r.taskNumber, owner: r.owner, goal: r.goal, plan: r.plan,
+    status: r.status, waitingFor: r.waitingFor, next: r.next, blockers: r.blockers, candidateSha: r.candidateSha, accepted: r.accepted,
+    acceptedAt: r.acceptedAt, attempt: r.attempt, maxAttempts: r.maxAttempts, attemptId: r.attemptId,
+    checks: r.acceptance.length, passed: r.acceptance.filter(c => c.outcome === 'passed').length,
+    reviews: r.reviewers.length, approved: r.reviewers.filter(v => v.decision === 'approved' && v.headSha === r.candidateSha).length,
+    risks: r.risks.length, riskPreview: excerpt(r.risks[0], 160), summary: excerpt(r.execution?.summary, 320),
+  };
+}
+
+function summarizePlans(ctx: Services, ws: WorkspaceConfig, ids: string[]) {
   const plans = new WorkPlanService(ctx);
-  const ids = ctx.store.openOrderIds(ws.id, 41);
-  const recentPlans = ctx.store.listPlans(ws.id, 9);
-  const open = await readBatches(ids.slice(0, 40), async (id): Promise<DeliveryItem> => {
-    const r = await orders.receipt(ws, id);
-    return {
-      externalId: id, taskId: r.taskId, taskNumber: r.taskNumber, owner: r.owner, goal: r.goal, plan: r.plan,
-      status: r.status, waitingFor: r.waitingFor, next: r.next, blockers: r.blockers, candidateSha: r.candidateSha, accepted: r.accepted,
-      acceptedAt: r.acceptedAt, attempt: r.attempt, maxAttempts: r.maxAttempts, attemptId: r.attemptId,
-      checks: r.acceptance.length, passed: r.acceptance.filter(c => c.outcome === 'passed').length,
-      reviews: r.reviewers.length, approved: r.reviewers.filter(v => v.decision === 'approved' && v.headSha === r.candidateSha).length,
-      risks: r.risks.length, riskPreview: excerpt(r.risks[0], 160), summary: excerpt(r.execution?.summary, 320),
-    };
-  });
-  const summaries = await readBatches(recentPlans.slice(0, 8), async (record): Promise<DeliveryPlan> => {
-    const plan = await plans.show(ws, record.contract.externalId);
+  return readBatches(ids, async (id): Promise<DeliveryPlan> => {
+    const plan = await plans.show(ws, id);
     return {
       externalId: plan.externalId, goal: plan.goal, status: plan.status, expectedBaseSha: plan.expectedBaseSha,
       nextStepId: plan.nextStepId, activeStepId: plan.activeStepId, paused: plan.paused,
@@ -46,6 +44,27 @@ export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, since
       taskId: plan.steps.find(s => s.externalId === plan.activeStepId)?.taskId,
     };
   });
+}
+
+export async function deliveryRecords(ctx: Services, ws: WorkspaceConfig, kind: DeliveryRecords['kind'],
+  query: string, before?: string): Promise<DeliveryRecords> {
+  const ids = ctx.store.deliveryIds(ws.id, kind, query, before);
+  const page = ids.slice(0, DELIVERY_RECORD_PAGE_SIZE);
+  const base = { workspaceId: ws.id, query, before, next: ids.length > page.length ? page.at(-1) : undefined };
+  if (kind === 'plans') return { ...base, kind, items: await summarizePlans(ctx, ws, page) };
+  const orders = new WorkOrderService(ctx);
+  return { ...base, kind, items: await readBatches(page, async id => {
+    const receipt = await orders.receipt(ws, id);
+    return { ...summarizeOrder(receipt), removed: !ctx.store.getTask(receipt.taskId), mergedSha: receipt.mergeReceipt?.mergedSha };
+  }) };
+}
+
+export async function deliveryOverview(ctx: Services, ws: WorkspaceConfig, sinceHours: 24 | 168): Promise<DeliveryOverview> {
+  const orders = new WorkOrderService(ctx);
+  const ids = ctx.store.openOrderIds(ws.id, 41);
+  const recentPlans = ctx.store.listPlans(ws.id, 9);
+  const open = await readBatches(ids.slice(0, 40), async id => summarizeOrder(await orders.receipt(ws, id)));
+  const summaries = await summarizePlans(ctx, ws, recentPlans.slice(0, 8).map(record => record.contract.externalId));
   const [memory, repositoryPrefix] = await Promise.all([
     projectMemory(ctx, ws), ctx.gitManager.repositoryPrefix(ws.repoPath).catch(() => undefined),
   ]);

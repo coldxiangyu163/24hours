@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, FileText, GitMerge, GitPullRequest,
-  ClipboardPlus, House, Inbox, Kanban, Loader2, Upload, RefreshCw, ShieldCheck, TriangleAlert,
+  ClipboardPlus, House, Inbox, Kanban, Loader2, Upload, RefreshCw, Search, ShieldCheck, TriangleAlert,
 } from 'lucide-react';
 import { orderId, type DeliveryItem, type Task, type WorkspaceConfig } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -11,7 +11,8 @@ import { deliveryStartKey, readStorage, removeStorage, writeStorage } from '../.
 import { useAppStore } from '../../store/appStore';
 import { buildAttentionQueue, type AttentionTargetKind } from '../../utils/attention';
 import { formatRelativeTime } from '../../utils/format';
-import { orderNext } from '../board/OrderPanel';
+import { OrderRow, needsDecision } from './OrderRow';
+import { DeliveryRecordsView } from './DeliveryRecordsView';
 import { TaskDetailDrawer } from '../board/TaskDetailDrawer';
 import { TeamPanel } from './TeamPanel';
 import { AuditPanel } from './AuditPanel';
@@ -37,41 +38,6 @@ function Rows({ children, limit = 5 }: { children: ReactNode[]; limit?: number }
   </>;
 }
 
-function needsDecision(order: DeliveryItem) {
-  return !!order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status) ||
-    order.status === 'waiting' && !order.blockers.length;
-}
-
-function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
-  const { t } = useI18n();
-  const issue = needsDecision(order);
-  const Icon = order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
-  return <button type="button" className={row} onClick={open} data-testid={'delivery-order-' + order.taskId}>
-    <Icon aria-hidden className={'mt-0.5 size-4 shrink-0 self-start ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')} />
-    <span className="min-w-0 flex-1 space-y-1.5">
-      <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="min-w-0 text-[0.8125rem] font-medium text-[var(--text-primary)]">{order.goal}</span>
-        <span className={'text-[0.6875rem] font-medium ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')}>
-          {order.waitingFor ? t(order.waitingFor.reason === 'stopped' ? 'order.wait.title' : 'order.wait.inspect') : t(`order.status.${order.status}`)}
-        </span>
-      </span>
-      <span className="line-clamp-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-        {order.accepted && order.summary ? order.summary : orderNext(t, order)}
-      </span>
-      <span className={'flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ' + small}>
-        <span>#{order.taskNumber} · {order.owner.name}</span>
-        {order.candidateSha && <code title={order.candidateSha}>{order.candidateSha.slice(0, 8)}</code>}
-        <span>{t('order.home.passed', { passed: order.passed, total: order.checks })}</span>
-        <span>{t('order.home.reviewed', { passed: order.approved, total: order.reviews })}</span>
-      </span>
-      {!!order.risks && <span className={'line-clamp-2 text-[0.6875rem] leading-relaxed ' + amber}>
-        {t('order.home.risks', { n: order.risks })}{order.riskPreview && ' · ' + order.riskPreview}
-      </span>}
-    </span>
-    <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
-  </button>;
-}
-
 interface Props { workspace: WorkspaceConfig; onOpenDigest: () => void; onOpenInbox: () => void }
 
 export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
@@ -85,7 +51,15 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const [intake, setIntake] = useState<'form' | 'json'>();
   const [revealPlan, setRevealPlan] = useState<{ id: string }>();
   const [hours, setHours] = useState<24 | 168>(24);
-  const { data, refresh, busy, error } = useDelivery(workspace.id, hours);
+  const [browse, setBrowse] = useState<'orders' | 'plans'>();
+  const origin = useRef<HTMLElement | null>(null);
+  const { data, refresh, busy, error } = useDelivery(workspace.id, hours, !browse);
+  useEffect(() => {
+    if (!browse && origin.current) {
+      origin.current.focus({ preventScroll: true });
+      origin.current = null;
+    }
+  }, [browse]);
   const tasks = useAppStore(s => s.tasks);
   const panes = useAppStore(s => s.panes);
   const multiple = useAppStore(s => s.workspaces.length > 1);
@@ -97,6 +71,11 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const [opening, setOpening] = useState<string>();
   const [missing, setMissing] = useState(false);
   const request = useRef(0);
+  const cancelOpening = () => {
+    request.current++;
+    setOpening(undefined);
+    setMissing(false);
+  };
   const selected = selection && (tasks.find(task => task.id === selection.task.id) ?? selection.task);
   const attention = useMemo(() => {
     const managed = new Set(tasks.filter(orderId).map(t => t.id));
@@ -200,7 +179,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   ] as const;
   return <>
     <section className="@container flex-1 overflow-y-auto overscroll-contain bg-[var(--bg-app)] [overflow-wrap:anywhere]"
-      data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || !!intake}>
+      hidden={!!browse} data-testid="delivery-home" aria-labelledby="delivery-heading" inert={!!selection || !!intake}>
       <div className="mx-auto max-w-[80rem] space-y-4 px-3 py-4 @[36rem]:px-6 @[36rem]:py-6 @[62rem]:px-9">
         <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           <div className="min-w-0 flex-1">
@@ -249,6 +228,11 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
               title={t('patrols.header.morningDigest')} aria-label={t('patrols.header.morningDigest')}>
               <FileText aria-hidden className="size-3.5" /><span className="hidden @[21rem]:inline">{t('patrols.header.morningDigest')}</span>
             </button>
+            <button className={outline + ' @max-[21rem]:px-1.5'} type="button" data-testid="delivery-browse"
+              title={t('order.records.title')} aria-label={t('order.records.title')}
+              onClick={e => { origin.current = e.currentTarget; setBrowse('orders'); }}>
+              <Search aria-hidden className="size-3.5" />
+            </button>
             <button className={outline + ' @max-[21rem]:px-1.5'} type="button" disabled={busy} onClick={refresh} data-testid="delivery-refresh"
               aria-label={t('order.home.refresh')} title={t('order.home.refresh')}>
               <RefreshCw aria-hidden className={'size-3.5 ' + (busy ? 'motion-safe:animate-spin' : '')} />
@@ -284,7 +268,16 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
               </span>
             </button>)}
           </div>
-          {(data.ordersTruncated || data.plansTruncated || data.digest.mergedCount > data.digest.mergedTasks.length) &&
+          {partial && <div className={small + ' flex flex-wrap items-center gap-x-2'}>
+            <span>{t('order.records.partial')}</span>
+            {data.ordersTruncated && <button type="button" className={soft} onClick={e => {
+              origin.current = e.currentTarget; setBrowse('orders');
+            }}>{t('order.records.allOrders')}</button>}
+            {data.plansTruncated && <button type="button" className={soft} onClick={e => {
+              origin.current = e.currentTarget; setBrowse('plans');
+            }}>{t('order.records.allPlans')}</button>}
+          </div>}
+          {data.digest.mergedCount > data.digest.mergedTasks.length &&
             <p className={small}>{t('order.home.overflow')} <button type="button" className={soft} onClick={() => setView('board')}>{t('order.home.allTasks')}</button></p>}
           <div className="grid grid-cols-1 gap-4 @[52rem]:grid-cols-[minmax(0,1fr)_minmax(18rem,32%)] @[62rem]:gap-5">
             <div className="min-w-0 space-y-4">
@@ -366,6 +359,9 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
         </>}
       </div>
     </section>
+    {browse && <DeliveryRecordsView workspace={workspace} initial={browse} inactive={!!selection}
+      opening={!!opening} missing={missing} openTask={openTask} cancelOpening={cancelOpening}
+      onBack={() => { cancelOpening(); setBrowse(undefined); }} />}
     {intake && <IntakeDialog workspace={workspace} headSha={data?.memory.headSha} initialMode={intake}
       repositoryPrefix={data?.repositoryPrefix} resources={data?.resources}
       onClose={() => setIntake(undefined)} onTask={openTask} refresh={refresh} />}

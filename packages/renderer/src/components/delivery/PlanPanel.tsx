@@ -9,21 +9,22 @@ interface Props {
   workspaceId: string;
   plans: DeliveryPlan[];
   reveal?: { id: string };
+  records?: boolean;
   refresh: () => void;
   openTask: (id: string) => void;
 }
 
 export function PlanPanel({ plans, ...props }: Props) {
   const { t } = useI18n();
-  return <section className={panel} data-testid="delivery-plans">
-    <h3 className={heading}>{t('order.home.plans')}</h3>
+  return <section className={panel} data-testid={props.records ? 'record-plans' : 'delivery-plans'}>
+    <h3 className={props.records ? 'sr-only' : heading}>{t('order.home.plans')}</h3>
     <div className="divide-y divide-[var(--border-subtle)]">
       {plans.map(plan => <Plan key={plan.externalId} plan={plan} {...props} />)}
     </div>
   </section>;
 }
 
-function Plan({ plan, workspaceId, openTask, refresh, reveal }: Omit<Props, 'plans'> & { plan: DeliveryPlan }) {
+function Plan({ plan, workspaceId, openTask, refresh, reveal, records }: Omit<Props, 'plans'> & { plan: DeliveryPlan }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<PlanReceipt>();
@@ -73,11 +74,12 @@ function Plan({ plan, workspaceId, openTask, refresh, reveal }: Omit<Props, 'pla
     : plan.blockers.includes('PLAN_POLICY_CHANGED') ? 'order.home.planPolicy' : 'order.home.planBlocked';
   return <div className="space-y-2 px-4 py-3 text-xs text-[var(--text-secondary)]">
     <button type="button" ref={toggle} className="focus-ring block w-full rounded-sm text-left" aria-expanded={expanded}
-      onClick={() => { setExpanded(!expanded); setError(false); setConfirm(undefined); }} data-testid={'delivery-plan-' + id}>
+      onClick={() => { setExpanded(!expanded); setError(false); setConfirm(undefined); }} data-testid={(records ? 'record-plan-' : 'delivery-plan-') + id}>
       <span className="flex items-start gap-1.5 text-[0.8125rem] font-medium leading-snug text-[var(--text-primary)]">
         <ChevronRight className={'mt-0.5 size-3.5 shrink-0 ' + (expanded ? 'rotate-90' : '')} aria-hidden />{plan.goal}
       </span>
       <span className={'mt-2 flex flex-wrap items-center justify-between gap-1 ' + small}>
+        {records && <code>{id}</code>}
         <span>{t('order.home.progress', { done: plan.completed, total: plan.total })}</span>
         <span>{t(plan.paused ? 'order.home.paused' : plan.status === 'completed' ? 'order.home.planDone' :
           plan.autoAdvanceOnMerge ? 'order.home.auto' : 'order.home.manual')}</span>
@@ -105,7 +107,7 @@ function Plan({ plan, workspaceId, openTask, refresh, reveal }: Omit<Props, 'pla
         </button>}
     </div>}
     {expanded && <>
-      <code className={small}>{id}</code>
+      {!records && <code className={small}>{id}</code>}
       {!detail && !error && <p role="status">{t('common.loading')}</p>}
       {detail && <ol className="space-y-1.5">
         {detail.steps.map((s, index) => <li key={s.externalId} className="space-y-1 border-l-2 border-[var(--border-default)] pl-2">

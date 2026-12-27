@@ -964,6 +964,9 @@ export class DaemonStore {
 
   getPlan(id: string) { return orders.findPlan(this.ctx, id); }
   listPlans(workspaceId: string, limit?: number) { return orders.listPlans(this.ctx, workspaceId, limit); }
+  deliveryIds(workspaceId: string, kind: 'orders' | 'plans', query: string, before?: string) {
+    return orders.deliveryIds(this.ctx, workspaceId, kind, query, before);
+  }
   openOrderIds(workspaceId: string, limit: number) {
     return this.stmt(`SELECT o.external_id FROM work_orders o JOIN tasks t ON t.id = o.task_id
       WHERE o.workspace_id = ? AND t.archived = 0 AND t.status <> 'done'

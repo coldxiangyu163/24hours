@@ -4,14 +4,30 @@ import { apiClient } from '../../api/client';
 import { wsClient } from '../../api/ws';
 import { useAppStore } from '../../store/appStore';
 
-export function useDelivery(workspaceId: string, hours: 24 | 168) {
+export function useDelivery(workspaceId: string, hours: 24 | 168, enabled = true) {
+  const read = useCallback(async (signal: AbortSignal): Promise<DeliveryOverview> => {
+    const result = await apiClient.getDelivery(workspaceId, hours, signal);
+    if (result?.workspaceId !== workspaceId || result.sinceHours !== hours ||
+        result.memory?.workspaceId !== workspaceId || !Array.isArray(result.memory.notes) || !Array.isArray(result.recentFailures) ||
+        result.resources?.workspaceId !== workspaceId || !Array.isArray(result.resources.members) ||
+        !Array.isArray(result.digest?.mergedTasks) || !Array.isArray(result.orders) || !Array.isArray(result.plans)) {
+      throw new Error('DELIVERY_UNAVAILABLE');
+    }
+    return result;
+  }, [workspaceId, hours]);
+  return useLiveDelivery(workspaceId, read, enabled);
+}
+
+/** Only display the response for the active read, including its workspace, filters and cursor. */
+export function useLiveDelivery<T>(workspaceId: string, read: (signal: AbortSignal) => Promise<T>, enabled = true) {
   const connected = useAppStore(s => s.wsStatus === 'connected');
-  const [data, setData] = useState<DeliveryOverview>();
+  const [snapshot, setSnapshot] = useState<{ read: typeof read; data: T }>();
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(true);
   const run = useRef<() => void>(() => {});
   const refresh = useCallback(() => run.current(), []);
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let controller: AbortController | undefined;
     let deferred = false;
@@ -23,17 +39,11 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
       setError(false);
       controller = new AbortController();
       try {
-        const result = await apiClient.getDelivery(workspaceId, hours, controller.signal);
+        const result = await read(controller.signal);
         if (!active) return;
-        if (result?.workspaceId !== workspaceId || result.sinceHours !== hours ||
-            result.memory?.workspaceId !== workspaceId || !Array.isArray(result.memory.notes) || !Array.isArray(result.recentFailures) ||
-            result.resources?.workspaceId !== workspaceId || !Array.isArray(result.resources.members) ||
-            !Array.isArray(result.digest?.mergedTasks) || !Array.isArray(result.orders) || !Array.isArray(result.plans)) {
-          throw new Error('DELIVERY_UNAVAILABLE');
-        }
-        setData(result);
+        setSnapshot({ read, data: result });
       } catch {
-        if (active) { setData(undefined); setError(true); }
+        if (active) { setSnapshot(undefined); setError(true); }
       } finally {
         controller = undefined;
         if (active) {
@@ -58,7 +68,7 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
     const off = apiClient.onConfigChange(() => {
       active = false;
       controller?.abort();
-      setData(undefined);
+      setSnapshot(undefined);
       setBusy(false);
       setError(true);
     });
@@ -75,6 +85,6 @@ export function useDelivery(workspaceId: string, hours: 24 | 168) {
       window.removeEventListener('focus', schedule);
       document.removeEventListener('visibilitychange', schedule);
     };
-  }, [workspaceId, hours, connected]);
-  return { data: data?.workspaceId === workspaceId && data.sinceHours === hours ? data : undefined, busy, error, refresh };
+  }, [workspaceId, read, enabled, connected]);
+  return { data: snapshot?.read === read ? snapshot.data : undefined, busy, error, refresh };
 }

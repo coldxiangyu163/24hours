@@ -1,3 +1,4 @@
+import { DELIVERY_RECORD_PAGE_SIZE } from '@24hours/shared';
 import type {
   OrderCompletion, OrderFile, OrderMeasurement, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder, WorkPlan,
 } from '@24hours/shared';
@@ -63,6 +64,29 @@ export function findOrder(ctx: StoreContext, externalId: string) {
 export function listOrders(ctx: StoreContext, workspaceId: string, limit = -1) {
   return ctx.stmt('SELECT record_json FROM work_orders WHERE workspace_id = ? ORDER BY rowid DESC LIMIT ?')
     .all(workspaceId, limit).map(row => decode(row)!);
+}
+
+/** IDs survive task deletion. Page using immutable intake order so a new import cannot shift a later page. */
+export function deliveryIds(ctx: StoreContext, workspaceId: string, kind: 'orders' | 'plans', query: string, before?: string) {
+  const table = kind === 'orders' ? 'work_orders' : 'work_plans';
+  const args: (string | number)[] = [workspaceId];
+  let filter = '';
+  if (before) {
+    const cursor = ctx.stmt(`SELECT rowid FROM ${table} WHERE workspace_id = ? AND external_id = ?`).get(workspaceId, before);
+    if (!cursor) throw new DaemonHttpError(400, 'INVALID_CURSOR', 'Read the first page of this workspace again.');
+    filter += ' AND rowid < ?';
+    args.push(Number(cursor.rowid));
+  }
+  if (query) {
+    const reference = kind === 'plans'
+      ? 'external_id = (SELECT plan_id FROM work_plan_ids WHERE reserved_id = ?)'
+      : "'#' || json_extract(record_json, '$.taskNumber') = ?";
+    filter += ` AND (instr(lower(external_id), lower(?)) OR ${reference} OR
+      instr(lower(json_extract(record_json, '$.contract.goal')), lower(?)))`;
+    args.push(query, query, query);
+  }
+  return ctx.stmt(`SELECT external_id FROM ${table} WHERE workspace_id = ? ${filter} ORDER BY rowid DESC LIMIT ?`)
+    .all(...args, DELIVERY_RECORD_PAGE_SIZE + 1).map(row => String(row.external_id));
 }
 
 export function matchOrder(order: OrderRecord, workspaceId: string, request: WorkOrder) {

@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeliveryOverview, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
+import type { DeliveryOverview, DeliveryRecords, PaneConfig, PaneRuntimeState, Task, WorkspaceConfig } from '@24hours/shared';
 import { App } from '../src/App';
 import { apiClient } from '../src/api/client';
 import { wsClient } from '../src/api/ws';
@@ -222,6 +222,39 @@ describe('app navigation dialogs on mobile', () => {
     await act(async () => item('delivery-refresh').click());
     expect(item('delivery-home').querySelector('[role="alert"]')).toBeTruthy();
     expect(item('delivery-home').textContent).not.toContain('Result for Alpha');
+  });
+
+  it('keeps a late search out of the active record list and returns focus to the overview', async () => {
+    const ws = workspace('Studio');
+    const home = vi.spyOn(apiClient, 'getDelivery').mockResolvedValue(response(ws.id, 24));
+    const itemPage: DeliveryRecords = { workspaceId: ws.id, kind: 'plans', query: '', items: [{
+      externalId: 'old-plan', goal: 'Older goal', status: 'working', expectedBaseSha: 'c'.repeat(40),
+      autoAdvanceOnMerge: false, paused: false, completed: 1, total: 3, blockers: [],
+    }], next: 'old-plan' };
+    let finish!: (data: DeliveryRecords) => void;
+    const read = vi.spyOn(apiClient, 'getDeliveryRecords')
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(itemPage)
+      .mockResolvedValueOnce({ ...itemPage, workspaceId: 'unrelated', before: 'old-plan', next: undefined });
+    await act(async () => {
+      useAppStore.setState({ workspaces: [ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
+        loadingWorkspaces: false, tasks: [], panes: [], handoffs: [], activeView: 'delivery' });
+      await import('../src/components/delivery/DeliveryHome');
+    });
+    await act(async () => item('delivery-browse').click());
+    expect(document.activeElement).toBe(item('records-search'));
+    press(item('records-search'), 'Escape', { isComposing: true });
+    await act(async () => item('records-plans').click());
+    expect(read.mock.calls[0]?.[4]?.aborted).toBe(true);
+    await act(async () => finish({ workspaceId: ws.id, kind: 'orders', query: '', items: [] }));
+    expect(item('record-plan-old-plan').textContent).toContain('Older goal');
+    await act(async () => item('records-next').click());
+    expect(read).toHaveBeenLastCalledWith(ws.id, 'plans', '', 'old-plan', expect.anything());
+    expect(item('delivery-records').querySelector('[role="alert"]')).toBeTruthy();
+    expect(item('delivery-records').textContent).not.toContain('Older goal');
+    await act(async () => item('records-back').click());
+    expect(document.activeElement).toBe(item('delivery-browse'));
+    expect(home).toHaveBeenCalledTimes(2);
   });
 
   it('separates queued assignments, runnable steps and blocked orders without opening a second task', async () => {

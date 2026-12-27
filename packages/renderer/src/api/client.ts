@@ -2,6 +2,7 @@ import {
   API_ROUTES,
   type OrderReceipt,
   type DeliveryOverview,
+  type DeliveryRecords,
   type DeliveryAudit,
   type IntakeResult,
   type PlanReceipt,
@@ -744,6 +745,14 @@ export class DaemonApiClient {
 
   getDeliveryAudit(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryAudit> {
     return this.request(API_ROUTES.deliveryAudit(workspaceId) + '?hours=' + hours, { cache: 'no-store', signal });
+  }
+
+  getDeliveryRecords(workspaceId: string, kind: DeliveryRecords['kind'], query: string, before?: string,
+    signal?: AbortSignal): Promise<DeliveryRecords> {
+    const params = new URLSearchParams({ kind });
+    if (query) params.set('q', query);
+    if (before) params.set('before', before);
+    return this.request(API_ROUTES.deliveryRecords(workspaceId) + '?' + params, { cache: 'no-store', signal });
   }
 
   getDelivery(workspaceId: string, hours: 24 | 168, signal?: AbortSignal): Promise<DeliveryOverview> {

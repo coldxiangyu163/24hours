@@ -106,6 +106,7 @@ describe('BoardArchiveView pure helpers', () => {
       reviewedSha: 'cafebabe9876543210',
     });
     expect(matchesArchiveSearch(task, '#103')).toBe(true);
+    expect(matchesArchiveSearch({ ...task, metadata: { deliveryOrderId: 'studio.release.4' } }, 'STUDIO.RELEASE.4')).toBe(true);
     expect(matchesArchiveSearch(task, '103')).toBe(true);
     expect(matchesArchiveSearch(task, 'timeline')).toBe(true);
     expect(matchesArchiveSearch(task, 'pagination')).toBe(true);

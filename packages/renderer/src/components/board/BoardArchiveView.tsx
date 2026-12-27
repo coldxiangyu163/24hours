@@ -13,7 +13,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { getTaskExternalPr, getTaskUserFeedback, type Task, type TaskPriority, type TaskSource, type TaskStatus } from '@24hours/shared';
+import { getTaskExternalPr, getTaskUserFeedback, orderId, type Task, type TaskPriority, type TaskSource, type TaskStatus } from '@24hours/shared';
 import { useI18n, type TranslationKey } from '../../i18n';
 import type { BoardSourceFilter } from '../../store/appStore';
 import { formatRelativeTime, getTaskStatusLabel, shortSha } from '../../utils/format';
@@ -148,7 +148,7 @@ export function matchesArchiveSearch(task: Task, rawQuery: string): boolean {
     const feedback = getTaskUserFeedback(task).map(entry => [
       entry.text, entry.resolution?.conclusion, entry.resolution?.evidence, entry.resolution?.headSha,
     ].join(' ')).join(' ');
-    text = `${task.id} ${seq} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${pr ? `pr#${pr} #${pr}` : ''} ${task.description} ${task.labels.join(' ')} ${feedback}`.toLowerCase();
+    text = `${task.id} ${seq} ${orderId(task) ?? ''} ${task.title} ${task.conclusion ?? ''} ${task.mergedSha ?? ''} ${task.reviewedSha ?? ''} ${task.branchName ?? ''} ${pr ? `pr#${pr} #${pr}` : ''} ${task.description} ${task.labels.join(' ')} ${feedback}`.toLowerCase();
     searchText.set(task, text);
   }
   return text.includes(query);

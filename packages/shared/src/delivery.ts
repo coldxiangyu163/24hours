@@ -20,6 +20,19 @@ export type DeliveryPlan = Pick<PlanReceipt,
   'externalId' | 'goal' | 'status' | 'expectedBaseSha' | 'nextStepId' | 'activeStepId' | 'blockers' |
   'autoAdvanceOnMerge' | 'paused'> & { completed: number; total: number; taskId?: string };
 
+export const DELIVERY_RECORD_PAGE_SIZE = 8;
+
+/** Newest first, across the workspace lifetime. A cursor is the last visible business ID. */
+export type DeliveryRecords = {
+  workspaceId: string;
+  query: string;
+  before?: string;
+  next?: string;
+} & (
+  | { kind: 'orders'; items: (DeliveryItem & { removed: boolean; mergedSha?: string })[] }
+  | { kind: 'plans'; items: DeliveryPlan[] }
+);
+
 export interface DeliveryFailure {
   externalId: string;
   taskId: string;

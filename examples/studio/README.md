@@ -28,6 +28,8 @@ The overview separates recorded merges, accepted work that still needs a merge, 
 
 [View the order form on a narrow screen](../../docs/assets/delivery/write-order-mobile.png)
 
+The overview checks up to 40 open orders and eight recent plans. Use **Orders and plans** to search all pages, including archived work, by business ID, goal or `#task number`. An exact step ID also locates its parent plan. Waiting orders appear separately from active assignments. A free target puts an eligible order in the decision list. Resuming a paused plan still requires confirmation before starting a waiting order.
+
 ## Minimal intake
 
 1. Copy [order.json](./order.json). Supply the actual full target commit, workspace pane IDs, exact repository-relative files and configured check IDs. Use a fresh business ID for a new commission. Dual consensus requires all configured review panes.

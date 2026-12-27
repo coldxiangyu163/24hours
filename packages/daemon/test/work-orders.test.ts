@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
+import { API_ROUTES, ORDER_SCHEMA, type DeliveryAudit, type DeliveryOverview, type DeliveryRecords, type OrderReceipt, type ProjectMemory, type ProjectNote, type ResourceReport, type WorkOrder } from '@24hours/shared';
 import { resourceReport } from '../src/orders/resources.js';
 import { startDaemonServer } from '../src/server.js';
 
@@ -489,6 +489,43 @@ describe('work plan intake and advancement', () => {
       steps: [{ status: 'merged', mergedSha: head }, { status: 'dispatched', baseSha: head }] });
     expect(f.store.listTasks(f.ws.id)).toHaveLength(2);
     expect(f.store.countHandoffs(f.ws.id, { taskId: f.store.getOrder(f.finish.externalId)!.taskId })).toBe(1);
+  });
+
+  it('pages old orders by immutable business ID and finds a plan through its unstarted step', async () => {
+    const f = await setupPlan();
+    f.store.createTask(f.ws.id, { title: 'Prior task', status: 'active' });
+    await f.call(f.collection, f.plan);
+    const add = (n: number) => f.intake({ ...f.order, externalId: 'entry.' + n, goal: n ? 'Docs ' + n : '保留 50%_ 符号' });
+    const first = (await add(0)).data;
+    for (let i = 1; i <= 9; i++) await add(i);
+    const base = API_ROUTES.deliveryRecords(f.ws.id);
+    const read = (search: string) => f.call<DeliveryRecords>(base + '?' + search);
+    const page = (await read('kind=orders')).data;
+    expect(page.items.map(o => o.externalId)).toEqual([9, 8, 7, 6, 5, 4, 3, 2].map(i => 'entry.' + i));
+    expect(page.next).toBe('entry.2');
+    await add(10);
+    const next = (await read('kind=orders&before=' + page.next)).data;
+    expect(next.items.map(o => o.externalId)).toEqual(['entry.1', 'entry.0', f.order.externalId]);
+    expect(next.next).toBeUndefined();
+    for (const q of ['ENTRY.0', '#' + first.taskNumber, '保留 50%_']) {
+      const results = (await read('kind=orders&q=' + encodeURIComponent(q))).data;
+      expect(results.items).toHaveLength(1);
+      expect(results.items[0]).toMatchObject({ taskId: first.taskId, removed: false });
+      expect(JSON.stringify(results)).not.toMatch(/memberSignatures|record_json|repoPath/);
+    }
+    const plans = (await read('kind=plans&q=' + f.finish.externalId)).data;
+    expect(plans.items).toMatchObject([{ externalId: f.plan.externalId, completed: 0, total: 2 }]);
+    expect(f.store.getOrder(f.finish.externalId)).toBeUndefined();
+    f.daemon.orchestrator.deleteTask(f.store.getTask(first.taskId)!);
+    expect((await read('kind=orders&q=entry.0')).data.items[0]).toMatchObject({ status: 'retired', removed: true });
+    const other = f.store.createWorkspace({ name: 'Separate', repoPath: f.repo, panes: [] })!;
+    const otherUrl = API_ROUTES.deliveryRecords(other.id) + '?kind=orders';
+    expect((await f.call<DeliveryRecords>(otherUrl + '&q=entry.1')).data.items).toEqual([]);
+    expect((await f.call(otherUrl + '&before=entry.1')).status).toBe(400);
+    for (const bad of ['kind=orders&before=studio.plan', 'kind=plans&q=a&q=b', 'kind=other', 'kind=plans&q=' + 'a'.repeat(161)]) {
+      expect((await read(bad)).status).toBe(400);
+    }
+    expect(f.store.countHandoffs(f.ws.id)).toBe(0);
   });
 
   it('never offers a paused step for dispatch when the local target becomes free', async () => {

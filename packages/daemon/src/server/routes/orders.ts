@@ -2,7 +2,7 @@ import { validOrderId, isRecord, onlyKeys, fullOrderSha } from '@24hours/shared'
 import { DaemonHttpError } from '../../errors.js';
 import { projectMemory, remember, reviewNote } from '../../orders/memory.js';
 import { reviewIntake } from '../../orders/intake.js';
-import { deliveryOverview } from '../../orders/overview.js';
+import { deliveryOverview, deliveryRecords } from '../../orders/overview.js';
 import { editResource, resourceReport } from '../../orders/resources.js';
 import { WorkPlanService } from '../../orders/plans.js';
 import { WorkOrderService } from '../../orders/service.js';
@@ -16,6 +16,19 @@ export async function handleWorkspaceOrderRoutes(ctx: DaemonRouteContext, reques
     if (managed) throw new DaemonHttpError(403, 'ORDER_INTAKE_ONLY', 'Only external intake may import work.');
     const result = await reviewIntake(ctx, workspace, await readJsonBody(req));
     sendJson(res, result.stage === 'imported' ? 201 : 200, result, noStoreHeaders);
+    return true;
+  }
+  if (parts[3] === 'delivery' && method === 'GET' && parts.length === 5 && parts[4] === 'records') {
+    const params = request.url.searchParams;
+    const kind = params.get('kind');
+    const query = (params.get('q') ?? '').trim();
+    const before = params.get('before') ?? undefined;
+    if ((kind !== 'orders' && kind !== 'plans') || query.length > 160 || /[\u0000-\u001f]/.test(query) ||
+        (before !== undefined && !validOrderId(before)) ||
+        [...params.keys()].some(k => !['q', 'before', 'kind'].includes(k) || params.getAll(k).length > 1)) {
+      throw new DaemonHttpError(400, 'INVALID_RECORD_QUERY', 'Choose an order or plan search with a valid cursor.');
+    }
+    sendJson(res, 200, await deliveryRecords(ctx, workspace, kind, query, before), noStoreHeaders);
     return true;
   }
   if (parts[3] === 'delivery' && method === 'GET' && (parts.length === 4 || parts.length === 5 && parts[4] === 'audit')) {
