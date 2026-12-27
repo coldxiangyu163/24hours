@@ -5,6 +5,8 @@ import type { TranslationKey } from '../../i18n';
 import {
   applyReceiptUpdate,
   buildHandoffDeliveryToast,
+  latestHandoff,
+  reviewDeliveryNotice,
   displayedWorkspaceId,
   getErrorMessage,
   isDisplayedWorkspace,
@@ -277,8 +279,11 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       throw new ApiClientError(404, 'WORKSPACE_NOT_FOUND', 'No workspace is selected.');
     }
 
+    const targetSeq = syncState.workspaceTargetSeq;
     const result = await apiClient.transferTask(sourceWorkspaceId, taskId, payload);
-    const { task, deletedSourceTaskId, handoff } = result;
+    if (targetSeq !== syncState.workspaceTargetSeq) return result;
+    const { task, deletedSourceTaskId } = result;
+    const handoff = result.handoff && latestHandoff(get(), result.handoff);
     recordTaskChange(sourceWorkspaceId, deletedSourceTaskId, null);
     recordTaskChange(task.workspaceId, task.id, task);
     set((state) => {
@@ -320,21 +325,24 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   handoffTask: async (taskId, payload, workspaceId) => {
     const wid = workspaceId ?? displayedWorkspaceId(get());
     if (!wid) return false;
+    const targetSeq = syncState.workspaceTargetSeq;
     try {
       const res = await apiClient.handoffTask(wid, taskId, payload);
+      if (targetSeq !== syncState.workspaceTargetSeq) return false;
       const displayed = isDisplayedWorkspace(get(), wid);
+      const handoff = latestHandoff(get(), res.handoff);
       if (displayed) {
         set((state) => ({
-        tasks: mergeTaskUpdate(state.tasks, res.task),
-          ...upsertHandoffState(state, res.handoff, { isKnownNew: true }),
+          tasks: mergeTaskUpdate(state.tasks, res.task),
+          ...upsertHandoffState(state, handoff, { isKnownNew: true }),
         }));
       } else if (!workspaceId) {
         return false;
       }
       const toast = buildHandoffDeliveryToast(
         get().locale,
-        res.handoff,
-        res.handoff.message.slice(0, 100),
+        handoff,
+        res.task.title.slice(0, 100),
         {
           isTaskHandoff: true,
           escalated: res.escalated,
@@ -344,14 +352,15 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
       get().pushToast({
         ...toast,
         dedupKey:
-          res.handoff.deliveryStatus === 'failed'
-            ? `handoff-fail:${res.handoff.id}`
+          handoff.deliveryStatus === 'failed'
+            ? `handoff-fail:${handoff.id}`
             : res.escalated
               ? `escalation:${taskId}`
-              : `handoff:${res.handoff.id}`,
+              : `handoff:${handoff.id}`,
       });
-      return res.handoff.deliveryStatus !== 'failed';
+      return handoff.deliveryStatus !== 'failed';
     } catch (err) {
+      if (targetSeq !== syncState.workspaceTargetSeq) return false;
       get().pushToast({
         title: translate(get().locale, 'toast.task.handoffFailed'),
         description: err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')
@@ -365,19 +374,17 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
   recordReview: async (taskId, payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return false;
+    const targetSeq = syncState.workspaceTargetSeq;
     try {
       const res = await apiClient.recordReview(wid, taskId, payload);
+      if (targetSeq !== syncState.workspaceTargetSeq) return false;
       if (!isDisplayedWorkspace(get(), wid)) return false;
+      const handoff = res.handoff && latestHandoff(get(), res.handoff);
       set((state) => ({
         tasks: mergeTaskUpdate(state.tasks, res.task),
-        ...(res.handoff ? upsertHandoffState(state, res.handoff, { isKnownNew: true }) : {}),
+        ...(handoff ? upsertHandoffState(state, handoff, { isKnownNew: true }) : {}),
       }));
       const locale = get().locale;
-      const notifyFailed = res.handoff?.deliveryStatus === 'failed';
-      const notifyQueued =
-        res.handoff?.deliveryStatus === 'queued' ||
-        res.handoff?.deliveryStatus === 'waiting_draft_shield' ||
-        res.handoff?.deliveryStatus === 'waiting_idle';
       const escalatedWithoutAdvisor = res.escalated && !res.handoff;
       const decisionLabel =
         res.verdict.decision === 'approved'
@@ -387,37 +394,18 @@ export const createBoardSlice: AppSliceCreator<BoardSlice> = (set, get) => ({
             : res.verdict.decision === 'escalated'
               ? translate(locale, 'toast.review.decision.escalated')
               : String(res.verdict.decision).replace('_', ' ');
-      const queuedStatusLabel =
-        res.handoff?.deliveryStatus === 'queued'
-          ? translate(locale, 'toast.review.deliveryStatus.queued')
-          : res.handoff?.deliveryStatus === 'waiting_draft_shield'
-            ? translate(locale, 'toast.review.deliveryStatus.waiting_draft_shield')
-            : res.handoff?.deliveryStatus === 'waiting_idle'
-              ? translate(locale, 'toast.review.deliveryStatus.waiting_idle')
-              : (res.handoff?.deliveryStatus.replace(/_/g, ' ') ?? '');
       get().pushToast({
         title: escalatedWithoutAdvisor
           ? translate(locale, 'toast.review.humanNeeded')
           : res.escalated
             ? translate(locale, 'toast.review.escalated')
             : translate(locale, 'toast.review.recorded', { decision: decisionLabel }),
-        description: notifyFailed
-          ? translate(locale, 'toast.review.notifyFailed', {
-              reason:
-                res.handoff?.deliveryError ||
-                res.handoff?.error ||
-                translate(locale, 'toast.review.paneMayBeStopped'),
-            })
-          : res.handoff?.writePending
-            ? translate(locale, 'fmt.handoffDelivery.writing')
-            : notifyQueued
-              ? translate(locale, 'toast.review.notifyQueued', { status: queuedStatusLabel })
-              : res.verdict.summary.slice(0, 90),
-        tone: notifyFailed ? 'error' : res.escalated || notifyQueued ? 'warning' : 'success',
+        ...reviewDeliveryNotice(locale, handoff, Boolean(res.escalated), res.verdict.summary.slice(0, 90)),
         dedupKey: res.escalated ? `escalation:${taskId}` : `review:${taskId}:${res.verdict.round}`,
       });
       return true;
     } catch (err) {
+      if (targetSeq !== syncState.workspaceTargetSeq) return false;
       get().pushToast({
         title: translate(get().locale, 'toast.review.recordFailed'),
         description: err instanceof ApiClientError && err.code === 'REVIEW_HEAD_CHANGED'

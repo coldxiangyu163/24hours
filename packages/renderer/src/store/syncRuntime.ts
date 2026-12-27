@@ -7,6 +7,7 @@ import {
   type Alert,
   outstandingReceipts,
   isPendingDelivery,
+  isWithdrawn,
   type HandoffEvent,
   type Delivery,
   type ListWorkspacesResponse,
@@ -18,7 +19,7 @@ import {
   type WorkspaceSnapshotResponse,
   type WorkspaceTaskSummary,
 } from '@24hours/shared';
-import { deliveryProblem } from '../utils/deliveries';
+import { deliveryLabel, deliveryProblem } from '../utils/deliveries';
 import { isCandidateReady } from '../utils/taskFeedback';
 import { apiClient, ApiClientError } from '../api/client';
 import { wsClient } from '../api/ws';
@@ -45,6 +46,7 @@ import {
 import {
   MAX_WARM_WORKSPACES,
   type AppState,
+  type DeliveryNotice,
   type ExplicitPaneFocusSignal,
   type PaneLifecycleAction,
   type PendingPaneActions,
@@ -160,16 +162,60 @@ export function workspaceConnectionError(err: unknown): 'workspaceLoad.accessDen
     : 'workspaceLoad.unavailable';
 }
 
+type NotificationOptions = Pick<DeliveryNotice, 'isTaskHandoff' | 'escalated' | 'manualEscalation' | 'review'>;
+
+export function latestHandoff(state: AppState, received: HandoffEvent) {
+  const current = isDisplayedWorkspace(state, received.workspaceId)
+    ? state : state.warmWorkspaceSnapshots[received.workspaceId];
+  const live = current?.handoffs.find(h => h.id === received.id);
+  return applyReceiptUpdate(live ? newerHandoff(live, received) : received, current?.receiptUpdates);
+}
+
+function pendingNotice(h: HandoffEvent, options: NotificationOptions): DeliveryNotice | undefined {
+  if (!isPendingDelivery(h)) return;
+  return { ...options, workspaceId: h.workspaceId, id: h.id, deliveryVersion: h.deliveryVersion };
+}
+
+export function reviewDeliveryNotice(
+  locale: Locale, handoff: HandoffEvent | undefined, escalated: boolean, summary?: string,
+): Pick<ToastItem, 'description' | 'tone' | 'receipt'> {
+  const status = handoff?.deliveryStatus;
+  const queued = status === 'queued' || status === 'waiting_draft_shield' || status === 'waiting_idle';
+  const failed = handoff && status === 'failed';
+  const unresolved = handoff && (status === 'cancelled' || status === 'unconfirmed');
+  const description = failed
+    ? translate(locale, 'toast.review.notifyFailed', {
+        reason: deliveryProblem(handoff, locale) || translate(locale, 'toast.review.paneMayBeStopped'),
+      })
+    : unresolved ? deliveryLabel(handoff, undefined, locale)
+    : handoff?.writePending ? translate(locale, 'fmt.handoffDelivery.writing')
+    : queued ? translate(locale, 'toast.review.notifyQueued', {
+        status: translate(locale, `toast.review.deliveryStatus.${status}`),
+      })
+    : summary ?? translate(locale, 'toast.handoff.deliveredPane');
+  return {
+    description,
+    tone: failed ? 'error' : escalated || queued || unresolved ? 'warning' : handoff?.writePending ? 'info' : 'success',
+    receipt: handoff && pendingNotice(handoff, { review: true, escalated }),
+  };
+}
+
 export function buildHandoffDeliveryToast(
   locale: Locale,
   handoff: HandoffEvent,
   fallbackDescription: string,
-  options?: {
-    isTaskHandoff?: boolean;
-    escalated?: boolean;
-    manualEscalation?: boolean;
-  },
+  options: NotificationOptions = {},
 ): Omit<ToastItem, 'id'> {
+  return {
+    ...deliveryNoticeText(locale, handoff, fallbackDescription, options),
+    receipt: pendingNotice(handoff, options),
+  };
+}
+
+function deliveryNoticeText(
+  locale: Locale, handoff: HandoffEvent, fallbackDescription: string, options: NotificationOptions,
+): Pick<ToastItem, 'title' | 'description' | 'tone'> {
+  if (isWithdrawn(handoff)) return { title: translate(locale, 'queue.done'), tone: 'info' };
   const isTaskHandoff = Boolean(options?.isTaskHandoff);
   const escalated = Boolean(options?.escalated);
   const escalationTitle = options?.manualEscalation
@@ -245,6 +291,25 @@ export function buildHandoffDeliveryToast(
         tone: 'warning',
       };
   }
+}
+
+// Keep the same ID, dismissal timer and ordering. A completed background
+// handoff must not reopen a dismissed toast or replace another recipient's.
+export function reflectDelivery(toasts: ToastItem[], handoff: HandoffEvent, state: Pick<AppState, 'locale' | 'workspaces'>): ToastItem[] {
+  const matches = ({ receipt }: ToastItem) => receipt && receipt.workspaceId === handoff.workspaceId &&
+    receipt.id === handoff.id && (receipt.deliveryVersion === undefined ||
+      (handoff.deliveryVersion !== undefined && receipt.deliveryVersion < handoff.deliveryVersion));
+  if (!toasts.some(matches)) return toasts;
+  const { locale } = state;
+  const pane = state.workspaces.find(ws => ws.id === handoff.workspaceId)?.panes.find(p => p.id === handoff.toPaneId);
+  return toasts.map(toast => {
+    if (!matches(toast)) return toast;
+    const receipt = toast.receipt!;
+    const notice = receipt.review
+      ? reviewDeliveryNotice(locale, handoff, Boolean(receipt.escalated))
+      : buildHandoffDeliveryToast(locale, handoff, pane?.name ?? handoff.toRole, receipt);
+    return { ...toast, description: undefined, ...notice };
+  });
 }
 
 function shouldEmitDesktopNotification(): boolean {
@@ -1940,7 +2005,14 @@ export function applyWorkspaceSnapshot(
     },
   });
   syncState.workspaceTaskSummaryMutationSeq.set(workspaceId, ++syncState.workspaceEventSeq);
+  let toasts = state.toasts;
+  for (const { receipt } of state.toasts) {
+    if (receipt?.workspaceId !== workspaceId) continue;
+    const live = nextHandoffs.find(h => h.id === receipt.id);
+    if (live) toasts = reflectDelivery(toasts, live, state);
+  }
   const snapshot: Partial<AppState> = {
+    toasts,
     activeWorkspace: workspace,
     workspaces:
       state.loadingSnapshot && !state.workspaces.some((w) => w.id === workspaceId)

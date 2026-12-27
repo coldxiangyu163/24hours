@@ -14,6 +14,7 @@ import { translate } from '../../i18n/translate';
 import { resolveTabForPaneJump } from '../storagePrefs';
 import {
   buildHandoffDeliveryToast,
+  latestHandoff,
   canRefreshWorkspace,
   displayedWorkspaceId,
   getErrorMessage,
@@ -545,9 +546,11 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
   sendPaneMessage: async (paneId, payload) => {
     const wid = displayedWorkspaceId(get());
     if (!wid) return null;
+    const targetSeq = syncState.workspaceTargetSeq;
     try {
-      const { handoff } = await apiClient.sendPaneMessage(wid, paneId, payload);
-      if (!isDisplayedWorkspace(get(), wid)) return null;
+      const { handoff: received } = await apiClient.sendPaneMessage(wid, paneId, payload);
+      if (targetSeq !== syncState.workspaceTargetSeq || !isDisplayedWorkspace(get(), wid)) return null;
+      const handoff = latestHandoff(get(), received);
       set((state) => upsertHandoffState(state, handoff, { isKnownNew: true }));
       const toast = buildHandoffDeliveryToast(get().locale, handoff, payload.text.slice(0, 90));
       get().pushToast({
@@ -556,6 +559,7 @@ export const createPanesSlice: AppSliceCreator<PanesSlice> = (set, get) => ({
       });
       return handoff;
     } catch (err) {
+      if (targetSeq !== syncState.workspaceTargetSeq) return null;
       get().pushToast({
         title: translate(get().locale, 'toast.pane.sendFailed'),
         description: err instanceof ApiClientError && (err.code === 'PANE_TARGET_CHANGED' || err.code === 'PANE_NOT_FOUND')

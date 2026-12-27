@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   API_ROUTES,
+  HANDOFF_WITHDRAWN_REASON,
   KANBAN_COLUMNS,
   type Alert,
   type HandoffEvent,
@@ -418,6 +419,91 @@ describe('workspace snapshot request ordering', () => {
     expect(useAppStore.getState()).toMatchObject({ selectedTaskId: task.id, tasks: [task] });
     await refresh('A').deliver({ ...a, tasks: [], taskHistory: [] });
     expect(useAppStore.getState().tasks).toEqual([]);
+  });
+
+  it('settles a queued notice in place, survives stale events, and respects a manual dismissal', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    useAppStore.setState({ locale: 'en' });
+    const state = useAppStore.getState();
+    const task = a.tasks[0]!;
+    const queued = { ...a.handoffs[0]!, id: 'notify', taskId: task.id, kind: 'assign' as const,
+      deliveryStatus: 'queued' as const, deliveryVersion: 1 };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ handoff: queued, task, escalated: false }));
+    await state.handoffTask(task.id, { toPaneId: queued.toPaneId, message: 'Check', kind: 'assign' });
+    const notices = () => useAppStore.getState().toasts;
+    expect(notices()).toMatchObject([{ title: 'Handoff queued' }]);
+    const id = notices()[0]!.id;
+    const publish = (handoff: HandoffEvent) => state.handleWsEvent({
+      type: 'handoff:created', workspaceId: handoff.workspaceId, handoff, ts: queued.createdAt,
+    });
+    const writing = { ...queued, deliveryStatus: 'delivered' as const, writePending: true, deliveryVersion: 2 };
+    publish({ ...writing, workspaceId: 'B' });
+    expect(notices()[0]?.title).toBe('Handoff queued');
+    publish(writing);
+    publish(queued);
+    expect(notices()).toMatchObject([{ id, title: 'Writing to terminal' }]);
+    const final = { ...writing, writePending: undefined, deliveryVersion: 3 };
+    await refresh('A').deliver({ ...a, handoffs: [final] });
+    expect(notices()).toMatchObject([{ id, title: 'Handoff delivered', tone: 'success', description: 'Dev' }]);
+    state.dismissToast(id);
+    publish(final);
+    expect(notices()).toEqual([]);
+  });
+
+  it('replaces a withdrawn notice without disturbing another recipient in the same task', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    useAppStore.setState({ locale: 'zh-CN' });
+    const state = useAppStore.getState();
+    const queued = { ...a.handoffs[0]!, id: 'withdraw', taskId: a.tasks[0]!.id,
+      deliveryStatus: 'queued' as const, deliveryVersion: 1 };
+    for (const h of [queued, { ...queued, id: 'keep', toPaneId: 'A-review' }]) {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ handoff: h }));
+      await state.sendPaneMessage(h.toPaneId, { text: h.message, queueIfStopped: true });
+    }
+    const [first, other] = useAppStore.getState().toasts;
+    const event = { type: 'handoff:created', workspaceId: 'A', ts: queued.createdAt } as const;
+    state.handleWsEvent({ ...event, handoff: { ...queued, deliveryStatus: 'cancelled',
+      deliveryVersion: 2, deliveryError: HANDOFF_WITHDRAWN_REASON } });
+    state.handleWsEvent({ ...event, handoff: queued });
+    expect(useAppStore.getState().toasts).toMatchObject([
+      { id: first!.id, title: '消息已在投递前撤回。', tone: 'info' }, other!,
+    ]);
+    expect(useAppStore.getState().toasts[1]).toBe(other);
+  });
+
+  it('uses the newer WS receipt when the sender receives an earlier queued response late', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    useAppStore.setState({ locale: 'en' });
+    const state = useAppStore.getState();
+    const delayed = nextResponse();
+    const queued = { ...a.handoffs[0]!, id: 'pending-response', deliveryStatus: 'queued', deliveryVersion: 1 };
+    const posted = state.sendPaneMessage(queued.toPaneId, { text: queued.message, queueIfStopped: true });
+    const delivered = { ...a.handoffs[0]!, id: queued.id, deliveryVersion: 2 };
+    state.handleWsEvent({ type: 'handoff:created', workspaceId: 'A', handoff: delivered, ts: queued.createdAt });
+    delayed.resolve(Response.json({ handoff: queued }));
+    expect(await posted).toMatchObject({ deliveryStatus: 'delivered', deliveryVersion: 2 });
+    expect(useAppStore.getState().toasts).toMatchObject([{ title: 'Delivered to pane', tone: 'success' }]);
+  });
+
+  it('keeps the recorded verdict when its queued delivery later fails', async () => {
+    const a = snapshot('A');
+    await select('A').deliver(a);
+    useAppStore.setState({ locale: 'en' });
+    const task = a.tasks[0]!;
+    const payload = { reviewerPaneId: 'A-review', decision: 'changes_requested' as const, summary: 'Check the draft' };
+    const queued = { ...a.handoffs[0]!, id: 'review-notice', taskId: task.id, deliveryStatus: 'queued' as const, deliveryVersion: 2 };
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ task, verdict: { ...payload, round: 1 }, handoff: queued, escalated: false }));
+    const state = useAppStore.getState();
+    expect(await state.recordReview(task.id, payload)).toBe(true);
+    const before = useAppStore.getState().toasts[0]!;
+    expect(before.description).toContain('queued');
+    state.handleWsEvent({ type: 'handoff:created', workspaceId: 'A', ts: queued.createdAt,
+      handoff: { ...queued, deliveryStatus: 'failed', deliveryVersion: 3, deliveryError: 'Stopped' } });
+    expect(useAppStore.getState().toasts).toMatchObject([{ id: before.id, title: before.title, tone: 'error',
+      description: 'Verdict saved, but pane notification failed: Stopped' }]);
   });
 
   it('keeps the live total when paging an older handoff snapshot', async () => {

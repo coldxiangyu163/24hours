@@ -22,6 +22,7 @@ import {
   toWorkspaceTaskSummaries,
   trimAlertWindow,
   upsertHandoffState,
+  reflectDelivery,
   upsertPatrolRunState,
   upsertWorkspaceSummaryTask,
   withoutPaneIds,
@@ -566,6 +567,9 @@ export const createWsSyncSlice: AppSliceCreator<WsSyncSlice> = (set, get) => ({
       }
 
       case 'handoff:created': {
+        const state = get();
+        const toasts = reflectDelivery(state.toasts, event.handoff, state);
+        if (toasts !== state.toasts) set({ toasts });
         if (!isForDisplay) {
           if (switching && event.workspaceId === activeWorkspaceId) {
             void get().refreshActiveWorkspace();

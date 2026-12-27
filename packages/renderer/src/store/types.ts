@@ -93,12 +93,24 @@ export interface ExplicitPaneFocusSignal {
   claimResize?: boolean;
 }
 
+export interface DeliveryNotice {
+  workspaceId: string;
+  id: string;
+  deliveryVersion?: number;
+  isTaskHandoff?: boolean;
+  escalated?: boolean;
+  manualEscalation?: boolean;
+  review?: boolean;
+}
+
 export interface ToastItem {
   id: string;
   title: string;
   description?: string;
   tone: 'info' | 'success' | 'warning' | 'error';
   dedupKey?: string;
+  /** While visible, follow this receipt without creating more notifications. */
+  receipt?: DeliveryNotice;
 }
 
 export type TerminalMinimumContrastRatio = 1 | 4.5 | 7;
