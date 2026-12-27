@@ -68,6 +68,8 @@ export interface OrderVote {
   headSha?: string;
   summary?: string;
   recordedAt?: string;
+  canRedeliver?: boolean;
+  previousDeliveries?: OrderTransport[];
 }
 
 export type OrderStatus = 'waiting' | 'dispatched' | 'received' | 'submitted' | 'checking' |
@@ -75,6 +77,9 @@ export type OrderStatus = 'waiting' | 'dispatched' | 'received' | 'submitted' | 
 
 export interface OrderReceipt {
   schema: typeof RECEIPT_SCHEMA;
+  revision: number;
+  observedAt: string;
+  actions: ('start' | 'retry')[];
   externalId: string;
   workspaceId: string;
   taskId: string;

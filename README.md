@@ -162,6 +162,10 @@ See [skills/24hours/SKILL.md](skills/24hours/SKILL.md) for the complete command 
 
 ---
 
+### External work orders
+
+The [studio integration](examples/studio/README.md) binds a business ID, an exact base commit, permitted files, workspace checks and independent reviewers to one task. Use `24h orders import --file order.json -w <workspace-id>` to commission it and `24h orders show <business-id> --json -w <workspace-id>` to reconcile a lost reply. The receipt separates delivery, execution, acceptance and local merge. It includes the candidate commit, checks, reviewer decisions, new requirements, artifacts, remaining risks and next action.
+
 ## Declarative Blueprints (`.24hours/workspace.json`)
 
 Copy a blueprint from [`examples/`](examples/README.md) into any repository to version-control your squad roles, verification commands, and quiet patrols:

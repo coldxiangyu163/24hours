@@ -4856,8 +4856,12 @@ it('imports bounded orders, reports the separate milestones and never guesses an
     expect(calls.at(-1)?.body).toEqual({ attemptId, headSha, summary: 'Checked', decision: 'changes_requested' });
     await run('retry', externalId, '--attempt', attemptId, '--assign', 'dev2', '--message', 'Fix overflow');
     expect(calls.at(-1)?.body).toEqual({ attemptId, developerPaneId: 'dev2', reason: 'Fix overflow' });
+    expect(help).toContain('24h orders retry-review');
+    await run('retry-review', externalId, 'hof_previous', '--attempt', attemptId);
+    expect(calls.at(-1)).toMatchObject({ path: '/api/workspaces/ws/orders/studio.7/retry-review',
+      body: { attemptId, handoffId: 'hof_previous' } });
     const count = calls.length;
-    for (const invalid of [['show', '../escape'], ['ack', externalId], ['submit', externalId, ...args, '--sha', 'abc'],
+    for (const invalid of [['retry-review', externalId, '--attempt', attemptId], ['show', '../escape'], ['ack', externalId], ['submit', externalId, ...args, '--sha', 'abc'],
       ['review', externalId, 'approve', ...args], ['review', externalId, 'approved', ...args, '--reviewer', 'other']]) {
       expect((await run(...invalid)).code).toBe(2);
     }

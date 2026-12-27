@@ -1,0 +1,45 @@
+# Hand off a local development order
+
+Choose one executor. Keep discovery and priority in the studio. After assigning the order to 24hours, the studio only reads progress and requests explicit recovery. No callback, scheduled job, provider change, remote push or external messaging is required.
+
+Use a trusted workspace with Git worktrees, a clean local target branch, a developer pane and separate reviewer panes. Define the mandatory checks in the workspace first. The example uses the IDs `prefixes` and `composer`. Agree on the check definitions and keep the regression suite outside the allowed files. An allowed path is a check on committed history. It does not sandbox the process or guarantee that the code is safe to run. Only connect repositories and agents you trust.
+
+## Minimal intake
+
+1. Copy [order.json](./order.json). Supply the actual full target commit, workspace pane IDs, exact repository-relative files and configured check IDs. Use a fresh business ID for a new commission. Dual consensus requires all configured review panes.
+2. From an authorized external terminal, use the same workspace and daemon for all calls. `WORKSPACE_ID` below is its stable ID. The target branch and repository live on the daemon machine. The credential belongs in the normal CLI environment, outside the JSON.
+3. Save the returned business ID, workspace ID, task ID and current attempt ID. Keep the original order file. Retrieve a fresh receipt when making a decision.
+
+```sh
+24h orders import --file order.json -w "$WORKSPACE_ID" --json
+24h orders show studio.checklist.001 -w "$WORKSPACE_ID"
+24h orders show studio.checklist.001 -w "$WORKSPACE_ID" --json > receipt.json
+node examples/studio/check-receipt.mjs order.json "$WORKSPACE_ID" < receipt.json
+```
+
+The optional offline consumer exits 0 for verified acceptance, 2 for work still open or blocked, and 1 for invalid input. It never sends a message or performs a merge. An accepted result can still have uncovered risks. Look at `risks`, `requirements`, `artifacts` and the decision summaries. Re-read before acting since another commit, changed checks or a new requirement can invalidate acceptance. A historical local merge records its target and commit even if the branch later moves.
+
+## Protocol
+
+All endpoints are under `/api/workspaces/{workspaceId}/orders`. Use the same daemon authentication as other workspace requests. URL-encode IDs. POST bodies are JSON. A successful HTTP response returns a [receipt](../../packages/shared/src/orders.ts), even when the order is waiting or needs repairs.
+
+| Caller | Request | Body |
+| --- | --- | --- |
+| Studio | POST collection | The exact order. 201 creates and attempts initial dispatch. 200 returns an existing record. Reusing the ID for different work returns 409. |
+| Studio or pane | GET `/{externalId}` | None. Safe after a lost response. |
+| Assigned developer | POST `/{externalId}/ack` | `attemptId`. Allowed after the final terminal write. |
+| Assigned developer | POST `/{externalId}/submit` | `attemptId`, full `headSha`, `summary`, `risks` array. The daemon reads the real checkout and runs the workspace checks. |
+| Each assigned reviewer | POST `/{externalId}/review` | `attemptId`, full `headSha`, `summary`, `decision` of `approved` or `changes_requested`. |
+| External intake | POST `/{externalId}/start` | `attemptId` for waiting work when offered in `actions`. |
+| External intake | POST `/{externalId}/retry` | `attemptId`, `reason`, optional `developerPaneId` for a new bounded attempt. |
+| External intake | POST `/{externalId}/retry-review` | `attemptId`, `handoffId` of the one failed or withdrawn request marked `canRedeliver`. |
+
+The pane CLI supplies its own pane ID and hook credential. Never copy a developer credential into a reviewer session. See the [role instructions](../../skills/24hours/SKILL.md#external-work-orders).
+
+## Recovery and acceptance
+
+- Terminal transport, explicit acknowledgement, execution, verification, independent acceptance and local merge are separate facts. A queued or delivered prompt alone cannot qualify a candidate.
+- After a timeout, query the original ID. Inspect `status`, `next`, `actions` and `blockers`. An outcome of `unknown` requires reconciliation. Never relaunch the same work on another system because a response was lost. A missing task leaves a retired record while its workspace remains.
+- Each repair has a new attempt ID. Keep receipts from earlier attempts for diagnosis. Only the live attempt on the checked revision can pass. At the workspace round limit, return the decision to the owner.
+- Re-check the current target and source in the existing Merge Gate. A passing receipt grants no additional merge authority. The local merge is a separate explicit operation. A pending finalization must be inspected before attempting anything else.
+- The direct flow supports single review and dual consensus. A multi-seat Advisor synthesis workspace needs a separate Advisor decision and currently declines direct intake. Adaptive review still requires its existing per-commit decision.

@@ -101,6 +101,8 @@ export interface TeamDraftApplyStoreResult {
 }
 
 export class DaemonStore {
+  // In-memory liveness is deliberately lost on restart. An interrupted check has an unknown outcome.
+  readonly runningOrderChecks = new Set<string>();
   private readonly database: DaemonDatabase;
   private readonly stmtCache = new Map<string, StatementSync>();
   private readonly panesWithPermissionAlerts = new Set<string>();

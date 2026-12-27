@@ -19,6 +19,7 @@ function classify(
   if (current.phase === 'waiting' && !blockers.some(b => b !== 'LANE_BUSY')) return ['waiting', 'start_when_available'];
   if (current.phase === 'waiting') return ['blocked', 'resolve_blocker'];
   if (blockers.some(b => b.endsWith('_UNCONFIRMED'))) return ['unknown', 'inspect_without_resending'];
+  if (current.phase === 'checking' && !blockers.includes('CHECK_UNCONFIRMED')) return ['checking', 'await_checks'];
   if (current.phase === 'dispatching' || current.phase === 'checking' ||
       delivery.status === 'unconfirmed' || delivery.status === 'unknown' || reviewers.some(r =>
         r.delivery.status === 'unconfirmed' || r.delivery.status === 'unknown')) return ['unknown', 'inspect_without_resending'];
@@ -67,7 +68,10 @@ export async function readOrderReceipt(
       if (store.listTasks(workspace.id).some(t => t.id !== task.id && ['active', 'review', 'ready'].includes(t.status))) blockers.add('LANE_BUSY');
     }
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');
-    if (current.phase === 'checking') blockers.add('CHECK_UNCONFIRMED');
+    if (current.phase === 'checking' && !store.runningOrderChecks.has(current.id)) blockers.add('CHECK_UNCONFIRMED');
+    if (current.sendingReviewTo || (current.phase === 'review' && reviewers.some(r => r.delivery.status === 'not_sent'))) {
+      blockers.add('REVIEW_DISPATCH_UNCONFIRMED');
+    }
     if (current.reason && (current.phase === 'rework' || current.phase === 'blocked')) blockers.add(current.reason);
     if (delivery.status !== 'delivered' && current.phase !== 'waiting') blockers.add('DELIVERY_' + delivery.status.toUpperCase());
     if (current.assignment && !current.receivedAt) blockers.add('ORDER_NOT_RECEIVED');
@@ -119,8 +123,30 @@ export async function readOrderReceipt(
     .filter((timestamp): timestamp is string => !!timestamp).sort().at(-1) : undefined;
   const state = { delivery, reviewers, accepted, merged, blockers: [...blockers] };
   const [status, next] = classify(record, state);
+  const actions: OrderReceipt['actions'] = [];
+  if (status === 'waiting' && !blockers.size) actions.push('start');
+  const safe = !merged && task && !task.archived && task.status !== 'done' &&
+    ![...blockers].some(b => b.endsWith('_UNCONFIRMED') || ['ORDER_BASE_CHANGED', 'ORDER_POLICY_CHANGED',
+      'MERGE_FINALIZATION_PENDING', 'ORDER_GIT_UNKNOWN', 'WORKTREE_DIRTY', 'ORDER_REVIEWER_CHANGED'].includes(b)) &&
+    !['unknown', 'unconfirmed', 'writing'].includes(delivery.status);
+  if (safe) {
+    const reviewsSettled = reviewers.every(v => ['not_sent', 'failed', 'cancelled', 'delivered'].includes(v.delivery.status));
+    const endedBeforeReceipt = !current.receivedAt && ['failed', 'cancelled'].includes(delivery.status);
+    const invalidated = current.phase === 'review' && reviewers.every(v => v.decision === 'approved') &&
+      (blockers.has('ORDER_HEAD_CHANGED') || blockers.has('UNRESOLVED_USER_REQUIREMENT'));
+    if (reviewsSettled && record.history.length + 1 < record.maxAttempts && (endedBeforeReceipt || current.phase === 'rework' || invalidated)) {
+      actions.push('retry');
+    }
+    if (current.phase === 'review' && current.verification?.passed && currentHeadSha === candidate &&
+        !blockers.has('ORDER_OWNER_CHANGED') && !blockers.has('ORDER_CHECKS_REQUIRED')) {
+      for (const v of reviewers) {
+        if (!v.decision && v.delivery.id && ['failed', 'cancelled'].includes(v.delivery.status)) v.canRedeliver = true;
+      }
+    }
+  }
   return {
-    schema: RECEIPT_SCHEMA, externalId: contract.externalId, taskId, taskNumber: record.taskNumber, workspaceId,
+    schema: RECEIPT_SCHEMA, revision: record.revision, observedAt: new Date().toISOString(), actions,
+    externalId: contract.externalId, taskId, taskNumber: record.taskNumber, workspaceId,
     goal: contract.goal, executor: '24hours', owner: current.owner, attemptId: current.id,
     attempt: record.history.length + 1, maxAttempts: record.maxAttempts,
     baseSha: contract.baseSha, targetBranch, currentHeadSha, candidateSha: candidate, allowedPaths: contract.allowedPaths,

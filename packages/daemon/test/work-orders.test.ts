@@ -264,4 +264,31 @@ describe('bounded external work orders', () => {
     });
     expect(f.store.countHandoffs(f.ws.id, { taskId: b.taskId })).toBe(0);
   });
+
+  it('replaces only a withdrawn reviewer request under concurrent retries without revoting for the other seat', async () => {
+    const f = await setup(true);
+    const receipt = (await f.intake()).data;
+    const checkout = await f.receive(receipt);
+    const headSha = commit(checkout, 'fixed');
+    const { attemptId } = receipt;
+    const request = (await f.action('submit', { attemptId, headSha, summary: 'Candidate', risks: [] }, f.first)).data;
+    const [a, b] = request.reviewers;
+    const retry = { attemptId, handoffId: b!.delivery.id };
+    expect((await f.action('retry-review', retry)).status).toBe(409);
+    f.deliver(a!.delivery.id);
+    const approval = { attemptId, headSha, decision: 'approved', summary: 'Checked' };
+    const first = (await f.action('review', approval, a!.member.paneId)).data;
+    expect(first.accepted).toBe(false);
+    f.daemon.ptyManager.withdrawQueuedHandoff(f.ws.id, b!.member.paneId, b!.delivery.id!);
+    expect((await f.show()).reviewers[1]?.canRedeliver).toBe(true);
+    const replaced = await Promise.all([f.action('retry-review', retry), f.action('retry-review', retry)]);
+    expect(replaced.map(r => r.status)).toEqual([200, 200]);
+    const after = await f.show();
+    expect(after.reviewers[0]).toEqual(first.reviewers[0]);
+    expect(after.reviewers[1]).toMatchObject({ previousDeliveries: [{ id: retry.handoffId, status: 'cancelled' }] });
+    expect(after.reviewers[1]?.delivery.id).not.toBe(retry.handoffId);
+    expect(f.store.countHandoffs(f.ws.id, { taskId: receipt.taskId })).toBe(4);
+    f.deliver(after.reviewers[1]!.delivery.id);
+    expect((await f.action('review', approval, b!.member.paneId)).data.accepted).toBe(true);
+  });
 });

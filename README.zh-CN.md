@@ -162,6 +162,10 @@ pnpm install:skill
 
 ---
 
+### 外部研发委托
+
+工作室选定目标后，用[委托示例](examples/studio/order.json)填写业务编号、输入提交、允许修改的文件、工作区检查和独立评审成员。通过 `24h orders import --file order.json -w <工作区ID>` 接单，丢失响应时用 `24h orders show <业务编号> --json -w <工作区ID>` 核对原单。回执分别记录终端送达、开发签收、执行完成、独立验收和本地合并，也包含候选提交、检查、追加要求、交付文件、未覆盖风险和下一步。结果未知时先核实原任务，避免重复开工。详见[接入说明及只读核对示例](examples/studio/README.md)。
+
 ## 声明式工作区蓝图（`.24hours/workspace.json`）
 
 可直接将 [`examples/`](examples/README.md) 中的蓝图复制到任意仓库，版本化沉淀团队角色、校验命令与巡检规则：

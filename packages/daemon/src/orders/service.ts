@@ -55,6 +55,12 @@ export class WorkOrderService {
     return readOrderReceipt(this.ctx.store, this.ctx.gitManager, ws, this.find(ws.id, id));
   }
 
+  private save(order: OrderRecord) {
+    this.ctx.store.saveOrder(order);
+    const task = this.ctx.store.getTask(order.taskId);
+    if (task) this.ctx.wsHub.broadcastBoardUpdated(order.workspaceId, 'task_updated', task);
+  }
+
   private assertActor(ws: WorkspaceConfig, who: Actor, assigned: OrderMember, role: 'dev' | 'review') {
     if (who.paneId !== assigned.paneId ||
         !this.ctx.ptyManager.verifyHookToken(ws.id, who.paneId, who.hookToken) ||
@@ -135,6 +141,17 @@ export class WorkOrderService {
         if (current.phase === 'waiting' && this.available(live, order)) await this.dispatch(live, order);
         return;
       }
+      if (action === 'retry-review') {
+        if (!onlyKeys(raw, ['attemptId', 'handoffId']) || !validOrderId(raw.handoffId)) return invalid('Specify the withdrawn review handoff.');
+        const previousId = raw.handoffId;
+        if (Object.values(current.previousDeliveries ?? {}).some(entries => entries.some(entry => entry.id === previousId))) return;
+        const receipt = await this.receipt(live, id);
+        const failed = receipt.reviewers.find(r => r.delivery.id === previousId && r.canRedeliver);
+        if (!failed || !current.submission) conflict('ORDER_REPLAY_UNSAFE', 'Only a known undelivered review request can be replaced.');
+        await this.ctx.gitManager.orderFiles(live, task, order.contract.baseSha, current.submission.headSha);
+        await this.requestReview(live, order, failed.member);
+        return;
+      }
       if (action === 'retry') return this.retry(live, order, task, raw);
       if (!actor) throw new DaemonHttpError(403, 'ORDER_ACTOR_REQUIRED', 'A managed pane must report its own work.');
       if (action === 'review') {
@@ -148,7 +165,7 @@ export class WorkOrderService {
       if (action === 'ack' && onlyKeys(raw, ['attemptId'])) {
         if (!current.receivedAt) {
           current.receivedAt = new Date().toISOString();
-          this.ctx.store.saveOrder(order);
+          this.save(order);
         }
         return;
       }
@@ -172,7 +189,7 @@ export class WorkOrderService {
     if (member(ws, owner.paneId, 'dev').adapterId !== owner.adapterId) conflict('ORDER_OWNER_CHANGED', 'The developer changed clients.');
     // Reserve before the first await. No recovery path automatically repeats this write.
     current.phase = 'dispatching';
-    this.ctx.store.saveOrder(order);
+    this.save(order);
     try {
       await this.assertBase(ws, contract.baseSha);
       const brief = [
@@ -190,10 +207,10 @@ export class WorkOrderService {
       });
       current.assignment = handoff.id;
       current.phase = 'assigned';
-      this.ctx.store.saveOrder(order);
+      this.save(order);
     } catch (error) {
       current.reason = error instanceof DaemonHttpError ? error.code : 'DISPATCH_UNCONFIRMED';
-      this.ctx.store.saveOrder(order);
+      this.save(order);
     }
   }
 
@@ -219,12 +236,13 @@ export class WorkOrderService {
       current.scopeViolations = violations;
       current.phase = 'rework';
       current.reason = 'ORDER_SCOPE';
-      this.ctx.store.saveOrder(order);
+      this.save(order);
       return;
     }
     current.phase = 'checking';
-    this.ctx.store.saveOrder(order);
+    this.ctx.store.runningOrderChecks.add(current.id);
     try {
+      this.save(order);
       const { result, task: checked } = await this.ctx.gitManager.verifyTask(ws, task);
       this.ctx.wsHub.broadcastBoardUpdated(ws.id, 'task_updated', checked);
       if (result.headSha !== data.headSha || result.policyHash !== order.policy) {
@@ -240,40 +258,54 @@ export class WorkOrderService {
       if (!result.passed || contract.acceptance.some(c => !result.steps.some(s => s.commandId === c.checkId && s.passed))) {
         current.phase = 'rework';
         current.reason = 'ORDER_CHECK_FAILED';
-        this.ctx.store.saveOrder(order);
+        this.save(order);
         return;
       }
       await this.ctx.gitManager.orderFiles(ws, checked, contract.baseSha, data.headSha);
       current.phase = 'review';
-      this.ctx.store.saveOrder(order);
-      for (const reviewer of order.reviewers) {
-        const live = this.ctx.store.getWorkspace(ws.id);
-        if (!live || !orderPolicyCurrent(order, live, verificationPolicy(live)) || live.defaultBranch !== order.targetBranch ||
-            member(live, reviewer.paneId, 'review').adapterId !== reviewer.adapterId) {
-          conflict('ORDER_REVIEWER_CHANGED', 'The workspace or assigned reviewer changed.');
-        }
-        const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, task.id, {
-          kind: 'review_request', toPaneId: reviewer.paneId, fromPaneId: current.owner.paneId,
-          expectedRecipient: { role: 'review', adapterId: reviewer.adapterId },
-          respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
-          message: [
-            'Independent acceptance for ' + contract.externalId + ' / ' + current.id,
-            'Inspect ' + contract.baseSha + '..' + data.headSha + ' in the assigned worktree.',
-            contract.goal, ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
-            'Check the actual result, regression coverage and that tests were not weakened. Do not edit or merge.',
-            '24h orders review ' + contract.externalId + ' <approved|changes_requested> --attempt ' +
-              current.id + ' --sha ' + data.headSha + ' --message <evidence or specific reason>',
-          ].join('\n'),
-        });
-        current.requests[reviewer.paneId] = handoff.id;
-        this.ctx.store.saveOrder(order);
-      }
+      this.save(order);
+      for (const reviewer of order.reviewers) await this.requestReview(ws, order, reviewer);
     } catch (error) {
       current.reason = error instanceof DaemonHttpError ? error.code :
         current.phase === 'checking' ? 'CHECK_UNCONFIRMED' : 'REVIEW_DISPATCH_UNCONFIRMED';
       current.phase = 'blocked';
-      this.ctx.store.saveOrder(order);
+      this.save(order);
+    } finally {
+      this.ctx.store.runningOrderChecks.delete(current.id);
     }
+  }
+
+  private async requestReview(ws: WorkspaceConfig, order: OrderRecord, reviewer: OrderMember) {
+    const { current, contract } = order;
+    const headSha = current.submission!.headSha;
+    const live = this.ctx.store.getWorkspace(ws.id);
+    if (!live || !orderPolicyCurrent(order, live, verificationPolicy(live)) || live.defaultBranch !== order.targetBranch ||
+        member(live, reviewer.paneId, 'review').adapterId !== reviewer.adapterId) {
+      conflict('ORDER_REVIEWER_CHANGED', 'The workspace or assigned reviewer changed.');
+    }
+    const previous = current.requests[reviewer.paneId];
+    current.sendingReviewTo = reviewer.paneId;
+    this.save(order);
+    const { handoff } = await this.ctx.orchestrator.handoffTask(ws.id, order.taskId, {
+      kind: 'review_request', toPaneId: reviewer.paneId, fromPaneId: current.owner.paneId,
+      expectedRecipient: { role: 'review', adapterId: reviewer.adapterId },
+      respectDraftShield: true, waitForIdle: true, queueIfStopped: true,
+      message: [
+        'Independent acceptance for ' + contract.externalId + ' / ' + current.id,
+        'Inspect ' + contract.baseSha + '..' + headSha + ' in the assigned worktree.',
+        contract.goal, ...contract.acceptance.map(c => c.id + ' [' + c.checkId + '] ' + c.description),
+        'Check the actual result, regression coverage and that tests were not weakened. Do not edit or merge.',
+        '24h orders review ' + contract.externalId + ' <approved|changes_requested> --attempt ' +
+          current.id + ' --sha ' + headSha + ' --message <evidence or specific reason>',
+      ].join('\n'),
+    });
+    if (previous) {
+      const history = current.previousDeliveries ??= {};
+      (history[reviewer.paneId] ??= []).push(orderTransport(this.ctx.store, order, reviewer, previous));
+    }
+    current.requests[reviewer.paneId] = handoff.id;
+    delete current.sendingReviewTo;
+    this.save(order);
   }
 
   private async review(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: OrderReview, actor: Actor) {
@@ -306,7 +338,7 @@ export class WorkOrderService {
         if (id && r.paneId !== actor.paneId) this.ctx.ptyManager.withdrawQueuedHandoff(ws.id, r.paneId, id);
       }
     }
-    this.ctx.store.saveOrder(order);
+    this.save(order);
   }
 
   private async retry(ws: WorkspaceConfig, order: OrderRecord, task: Task, data: Record<string, unknown>) {
@@ -318,15 +350,8 @@ export class WorkOrderService {
     if (history.length + 1 >= order.maxAttempts) conflict('ORDER_LIMIT', 'The attempt limit requires a human decision.');
     const owner = member(ws, data.developerPaneId ?? current.owner.paneId, 'dev');
     const receipt = await this.receipt(ws, order.contract.externalId);
-    const failedBeforeWrite = !current.receivedAt && ['cancelled', 'failed'].includes(receipt.delivery.status);
-    const fullyReviewed = receipt.reviewers.every(v => v.decision === 'approved');
-    const candidateChanged = receipt.currentHeadSha && receipt.currentHeadSha !== receipt.candidateSha;
-    if (!(failedBeforeWrite || current.phase === 'rework' || (current.phase === 'review' && fullyReviewed &&
-          (candidateChanged || receipt.blockers.includes('UNRESOLVED_USER_REQUIREMENT'))))) {
+    if (!receipt.actions.includes('retry')) {
       conflict('ORDER_REPLAY_UNSAFE', 'Do not repeat an active, accepted or unconfirmed operation.');
-    }
-    if (receipt.reviewers.some(v => !['not_sent', 'cancelled', 'failed', 'delivered'].includes(v.delivery.status))) {
-      conflict('ORDER_REVIEW_IN_FLIGHT', 'Resolve outstanding review deliveries first.');
     }
     await this.assertBase(ws, order.contract.baseSha);
     if (task.worktreePath && task.branchName) {

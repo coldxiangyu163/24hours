@@ -1,5 +1,5 @@
 import type {
-  OrderCompletion, OrderFile, OrderMember, OrderReceipt, OrderVerification, ReviewMode, WorkOrder,
+  OrderCompletion, OrderFile, OrderMember, OrderReceipt, OrderTransport, OrderVerification, ReviewMode, WorkOrder,
 } from '@24hours/shared';
 import { DaemonHttpError } from '../../errors.js';
 import type { StoreContext } from '../context.js';
@@ -16,6 +16,8 @@ export interface OrderAttempt {
   files?: OrderFile[];
   verification?: OrderVerification;
   requests: Record<string, string>;
+  sendingReviewTo?: string;
+  previousDeliveries?: Record<string, OrderTransport[]>;
   reason?: string;
   scopeViolations?: string[];
 }

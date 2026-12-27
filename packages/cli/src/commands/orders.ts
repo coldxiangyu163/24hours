@@ -13,13 +13,14 @@ function summary(order: OrderReceipt) {
     'Owner: ' + order.owner.name + ' (' + order.owner.paneId + ')  Attempt: ' + order.attemptId,
     'Delivery: ' + order.delivery.status + '  Received: ' + (order.receivedAt ?? 'unconfirmed'),
     'Base: ' + order.targetBranch + ' @ ' + order.baseSha,
-    'Candidate: ' + (order.candidateSha ?? 'none') + '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed'),
+    'Candidate: ' + (order.candidateSha ?? 'none') + (order.merged ? '' : '  HEAD: ' + (order.currentHeadSha ?? 'unconfirmed')),
     'Execution: ' + (order.execution?.summary ?? 'unconfirmed'),
     ...order.acceptance.map(a => '[' + a.outcome + '] ' + a.description + ' (' + a.checkId + ')'),
     ...(order.verification?.steps ?? []).map(s => 'Check: ' + s.name + ' ' +
       (s.timedOut ? 'timeout' : s.passed ? 'passed' : 'failed') + ' ' + s.durationMs + 'ms'),
     ...order.reviewers.map(v => 'Review: ' + v.member.name + ' ' + (v.decision ?? v.delivery.status) +
       (v.headSha ? ' @ ' + v.headSha : '') + (v.summary ? ' — ' + v.summary : '')),
+    ...order.reviewers.filter(v => v.canRedeliver).map(v => 'Undelivered request: ' + v.delivery.id + ' (' + v.member.name + ')'),
     ...order.requirements.map(r => r.kind + ' [' + (r.covered ? 'covered' : 'open') + '] ' +
       r.text + (r.evidence ? ' — ' + r.evidence : '')),
     ...order.artifacts.map(f => f.change + ' ' + f.path + (f.blob ? ' ' + f.blob : '')),
@@ -39,11 +40,11 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
   const flags: Record<string, string[]> = {
     import: ['file'], show: [], start: ['attempt'], ack: ['attempt'],
     submit: ['attempt', 'sha', 'message', 'risk'], review: ['attempt', 'sha', 'message'],
-    retry: ['attempt', 'message', 'assign'],
+    retry: ['attempt', 'message', 'assign'], 'retry-review': ['attempt'],
   };
   if (!action || !Object.hasOwn(flags, action) || Object.keys(options).some(k => !flags[action]!.includes(k)) ||
-      rest.length !== (action === 'import' ? 1 : action === 'review' ? 3 : 2)) {
-    throw new CliUsageError('Use 24h orders import|show|start|ack|submit|review|retry. See 24h help.');
+      rest.length !== (action === 'import' ? 1 : action === 'review' || action === 'retry-review' ? 3 : 2)) {
+    throw new CliUsageError('Use 24h orders import|show|start|ack|submit|review|retry|retry-review. See 24h help.');
   }
   let body: unknown;
   let expectedId: string;
@@ -65,7 +66,10 @@ export async function handleOrdersCommand(ctx: CliCommandContext) {
       if (!validOrderId(attemptId)) throw new CliUsageError('Use the current --attempt from orders show.');
       body = { attemptId };
       const message = value('message');
-      if (action === 'retry') {
+      if (action === 'retry-review') {
+        if (!validOrderId(decision)) throw new CliUsageError('Provide the specific undelivered handoff ID.');
+        body = { attemptId, handoffId: decision };
+      } else if (action === 'retry') {
         const developerPaneId = value('assign');
         if (!validOrderText(message, 1000) || (developerPaneId !== undefined && !validOrderId(developerPaneId))) {
           throw new CliUsageError('Provide --message <reason> and optionally --assign <developer-pane-id>.');

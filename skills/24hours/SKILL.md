@@ -31,6 +31,8 @@ An assignment containing a business ID and an attempt ID belongs to the orders w
 - Assigned reviewer only: inspect the exact diff from the pinned base and independently verify the requirements. Use `24h orders review <id> approved --attempt <id> --sha <full-head> --message "<evidence>"` or `changes_requested` with a reproducible reason. A different attempt or HEAD requires new evidence.
 - External intake only: `24h orders start <id> --attempt <id>` starts waiting work when the lane is free. `24h orders retry <id> --attempt <id> --message "<reason>" [--assign <developer-pane-id>]` explicitly opens a bounded repair attempt after a confirmed failure, cancellation or invalidated candidate. Keep the original business ID. Leave unresolved delivery, contradictory evidence or a reached attempt limit for a human decision.
 
+- If a single review request was withdrawn or failed before writing, only external intake may use `24h orders retry-review <id> <undelivered-handoff-id> --attempt <id>` when that exact vote has `canRedeliver: true`. This preserves existing votes. For a replacement developer or pending work use only the actions advertised by the receipt. Unknown outcomes are never an invitation to send a second prompt.
+
 ## Role Playbooks
 
 ### Shared Review Boundary & Anti-Overengineering Rules

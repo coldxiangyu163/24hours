@@ -34,7 +34,9 @@ export function orderVotes(store: DaemonStore, record: OrderRecord, task?: Task)
     const id = attempt.requests[member.paneId];
     const vote = task && store.getReviewReceipt(task, reviewKey(attempt.id, member.paneId))?.verdict;
     return {
-      member, delivery: id ? orderTransport(store, record, member, id) : { status: 'not_sent' },
+      member, previousDeliveries: attempt.previousDeliveries?.[member.paneId],
+      delivery: attempt.sendingReviewTo === member.paneId ? { status: 'unknown' } :
+        id ? orderTransport(store, record, member, id) : { status: 'not_sent' },
       ...(vote ? { decision: vote.decision, headSha: vote.headSha, summary: vote.summary, recordedAt: vote.createdAt } : {}),
     };
   });
@@ -80,6 +82,6 @@ export function orderBlockers(
     }
   }
   if (getUnresolvedUserRequirementFeedback(task, head).length) blockers.add('UNRESOLVED_USER_REQUIREMENT');
-  if (current.phase !== 'review' || task.reviewedSha !== head || task.status !== 'ready') blockers.add('ORDER_ACCEPTANCE_PENDING');
+  if (current.phase !== 'review' || current.sendingReviewTo || task.reviewedSha !== head || task.status !== 'ready') blockers.add('ORDER_ACCEPTANCE_PENDING');
   return [...blockers];
 }
