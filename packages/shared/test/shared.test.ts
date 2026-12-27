@@ -825,6 +825,11 @@ describe('@24hours/shared contracts', () => {
     expect(validateTrustRepoConfigRequest({ trust: true }).ok).toBe(true);
     expect(validateTrustRepoConfigRequest({ trust: false }).ok).toBe(true);
     expect(validateTrustRepoConfigRequest({ trust: 'true' }).ok).toBe(false);
+    expect(validateTrustRepoConfigRequest({ trust: true, repoConfigRevision: 'a'.repeat(64) }).ok).toBe(true);
+    expect(validateTrustRepoConfigRequest({ trust: true, repoConfigRevision: 'missing' }).ok).toBe(true);
+    for (const repoConfigRevision of [null, 42, '', '1234567', 'a'.repeat(65)]) {
+      expect(validateTrustRepoConfigRequest({ trust: true, repoConfigRevision }).ok).toBe(false);
+    }
 
     expect(
       validateSendPaneMessageRequest({

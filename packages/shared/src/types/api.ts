@@ -377,8 +377,20 @@ export interface InspectRepoResponse {
   error?: string;
 }
 
+export interface RepoConfigReview {
+  workspaceId: string;
+  repoConfigRevision: string;
+  hasRepoConfig: boolean;
+  summary: RepoConfigTrustSummary | null;
+  autoStartPanes: boolean;
+  /** Only provided after a separate, explicit request for this revision. */
+  source?: string;
+}
+
 export interface TrustRepoConfigRequest {
   trust: boolean;
+  /** Bind the decision to the bytes that were reviewed. Optional for legacy callers. */
+  repoConfigRevision?: string;
 }
 
 export interface CreateWorkspaceRequest {

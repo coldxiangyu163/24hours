@@ -264,25 +264,16 @@ export const SHELL_EN = {
   'newWorkspace.validRepoWithBranch': 'Valid Git repository · detected branch: {branch}',
   'newWorkspace.recommendedVerifyTitle': 'Detected repository checks',
   'newWorkspace.adoptRecommendedVerify': 'Enable recommended pre-merge verify checks ({count})',
-  'newWorkspace.effectiveConfig': 'Team from {team} · {review} review, up to {rounds} rounds · Draft wait {wait} ms · Auto-start from {start}',
-  'newWorkspace.fromRepo': 'repository',
-  'newWorkspace.fromForm': 'form',
-  'newWorkspace.repoConfigHeaderPrefix':
-    'Repository defines executable or custom terminal settings in ',
-  'newWorkspace.repoConfigContains':
-    'Contains: {fields}, plus repo auto-start terminal settings if configured. ',
-  'newWorkspace.repoConfigFallbackFields':
-    'Custom terminal command, args, env, prompt, or directory, verify commands, patrols, and auto-start settings are present. ',
-  'newWorkspace.repoConfigPausedHint':
-    'All remain paused until trusted — leave unchecked for untrusted third-party repositories (you can review and trust later).',
-  'newWorkspace.trustCheckboxPrefix':
-    'Trust & apply repo-defined custom terminal settings (command, args, env, prompt, directory)',
-  'newWorkspace.trustCheckboxSuffix':
-    ', verify commands, patrols, and auto-start settings on workspace creation',
-  'newWorkspace.usingRepoPanesNote':
-    'Applying custom terminals directly from .24hours/workspace.json (selecting a template or editing roles below overrides the layout while still merging trusted custom command, args, env, prompt, and directory settings).',
-  'newWorkspace.customOverridesNote':
-    'Custom template/roles selected — trusted repo terminal settings (command, args, env, prompt, directory) will still merge onto matching terminals.',
+  'newWorkspace.configDetails': 'Repository file and effective settings',
+  'newWorkspace.effectiveConfig': 'Team from {team} · {review}, up to {rounds} rounds · Input protection {wait} · Auto-start from {start}',
+  'newWorkspace.fromRepo': 'the repository',
+  'newWorkspace.fromForm': 'this form',
+  'newWorkspace.applyConfig': 'Will apply on creation',
+  'newWorkspace.repoConfigFallbackFields': 'The file includes commands or custom terminal settings.',
+  'newWorkspace.repoConfigPausedHint': 'Leave this off to start with these settings paused. You can review the file in the workspace before you decide.',
+  'newWorkspace.trustCheckbox': 'Trust and apply these settings when creating the workspace',
+  'newWorkspace.usingRepoPanesNote': 'This team uses the terminal settings defined in the file.',
+  'newWorkspace.customOverridesNote': 'Your layout is selected. Matching terminals will still use trusted commands, arguments, environment, prompts and directories.',
   'newWorkspace.useRepoPanes': 'Use repo panes',
   'newWorkspace.squadTemplate': 'Squad Template',
   'newWorkspace.changeTeam': 'Change team',
@@ -341,12 +332,11 @@ export const SHELL_EN = {
   'newWorkspace.createWorkspace': 'Create Workspace',
 
   // Security banners
+  'banners.pausedAutoApprove': 'Terminals requesting auto-approval ({count})',
   'banners.pausedVerifyCommandsCount': 'verify commands ({count})',
   'banners.pausedVerifyCommands': 'verify commands',
-  'banners.pausedCustomPanesCount':
-    'custom terminal settings (command, args, env, prompt, or directory: {count})',
-  'banners.pausedCustomPanes':
-    'custom terminal settings (command, args, env, prompt, or directory)',
+  'banners.pausedCustomPanesCount': 'Terminals with custom settings ({count})',
+  'banners.pausedCustomPanes': 'Custom terminal settings',
   'banners.pausedPatrolsCount': 'patrols ({count})',
   'banners.pausedPatrols': 'patrols',
   'banners.pausedDisablesBlockGitPush': 'disable managed git push protection',
@@ -360,18 +350,27 @@ export const SHELL_EN = {
     'Anyone who can reach this network address can call the service and execute arbitrary shell commands inside your terminals. Restart the background service with ',
   'banners.insecureBodyMiddle': ' configured or bind to ',
   'banners.insecureBodySuffix': '.',
-  'banners.untrustedTitlePrefix': 'Untrusted repository config paused: ',
-  'banners.untrustedPausedPrefix': 'Paused untrusted items: ',
-  'banners.untrustedPlusAutoStart': ', plus repo auto-start terminal settings',
-  'banners.untrustedPlusAutoStartEnd': '.',
-  'banners.untrustedFallbackPrefix':
-    'Untrusted custom terminal settings (command, args, env, prompt, or directory',
-  'banners.untrustedFallbackMid': '), verify commands, patrols, and auto-start settings',
-  'banners.untrustedFallbackEnd': ' are paused.',
-  'banners.untrustedInspectHint':
-    'All remain paused until trusted. Inspect the file before trusting third-party repository settings.',
+  'repoReview.paused': 'Repo settings paused',
+  'repoReview.inspect': 'Review',
+  'repoReview.inspectTitle': 'Review before trusting and applying repository settings',
+  'repoReview.title': 'Review repository settings',
+  'repoReview.apply': 'Trust & apply',
+  'repoReview.keepPaused': 'Keep paused',
+  'repoReview.includes': 'Settings in this file',
+  'repoReview.hint': 'Apply only if you trust this repository. Patrols can run commands in the background.',
+  'repoReview.autoStart': 'Start terminals automatically',
+  'repoReview.source': 'Show file',
+  'repoReview.hideSource': 'Hide file',
+  'repoReview.private': 'The file may include sensitive environment values.',
+  'repoReview.reload': 'Reload preview',
+  'repoReview.changed': 'The file changed. Reload the preview before applying it.',
+  'repoReview.loadError': 'Could not read the configuration. Check the file and the connection to this host.',
+  'repoReview.sourceError': 'The full file could not be displayed. Check it on the host, then reload.',
+  'repoReview.saveError': 'The change could not be confirmed. Reload the preview to check the current state.',
+  'repoReview.missing': 'The file is gone. You can clear this reminder without importing settings.',
+  'repoReview.empty': 'There are no paused commands in the current file.',
+  'repoReview.clear': 'Update status',
   'banners.applying': 'Applying...',
-  'banners.trustAndApply': 'Trust & Apply Repo Config',
 
   // Alerts popover
   'alerts.ariaLabel': 'Alerts and Escalations',

@@ -32,13 +32,13 @@ import {
   arrangeAdapters,
 } from '../../utils/adapterPreferences';
 import { recommendSquadPaneAdapters } from '../../utils/cliRecommendation';
-import { ROLE_META, type DetectedAdapter } from '../../utils/format';
+import { formatDurationMs, ROLE_META, type DetectedAdapter } from '../../utils/format';
 import { CliAdapterPicker, type CliAdapterPickerOption } from '../common/CliAdapterPicker';
 import { CliBrandIcon } from '../common/CliBrandIcon';
 import { toVerifyCommandConfigs } from '../../utils/verifyCommands';
 import { ModalShell } from '../common/ModalShell';
 import { ModelCombobox } from '../common/ModelCombobox';
-import { formatPausedRepoConfigFields } from './SecurityBanners';
+import { formatPausedRepoConfigFields } from '../../utils/repoConfig';
 
 interface WorkspaceCreatorFormProps {
   onSuccess?: () => void;
@@ -452,6 +452,8 @@ export function WorkspaceCreatorForm({
   const pausedRepoFields = currentInspection?.repoConfigSummary
     ? formatPausedRepoConfigFields(currentInspection.repoConfigSummary, locale)
     : [];
+  if (hasUntrustedExecConfig && defaults?.autoStartPanes) pausedRepoFields.push(t('repoReview.autoStart'));
+  const effectiveReview = (useTrustedRepoPanes ? defaults?.reviewMode : selectedTemplate?.defaultReviewMode) ?? 'single';
   const recommendedVerifyCommands =
     currentInspection?.valid && Array.isArray(currentInspection.recommendedVerifyCommands)
       ? currentInspection.recommendedVerifyCommands
@@ -813,47 +815,46 @@ export function WorkspaceCreatorForm({
           </div>
         )}
 
-          {currentInspection?.repoConfigPath && currentInspection.hasRepoConfig && (
-            <div className="break-words text-xs text-[var(--text-secondary)]">
+        {currentInspection?.repoConfigPath && currentInspection.hasRepoConfig && (
+          <details className="rounded-md text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
+            <summary className="focus-ring cursor-pointer rounded-sm font-medium">
+              {t('newWorkspace.configDetails')}
+            </summary>
+            <div className="mt-1.5 space-y-1 rounded-md bg-[var(--bg-app)] p-2.5">
               <code>{currentInspection.repoConfigPath}</code>
               {useTrustedRepoPanes && defaults?.panes && <p>{defaults.panes.map(p => p.name + ' (' + p.role + ')').join(' · ')}</p>}
               {defaults && <p>{t('newWorkspace.effectiveConfig', {
                 team: t(useTrustedRepoPanes ? 'newWorkspace.fromRepo' : 'newWorkspace.fromForm'),
-                review: (useTrustedRepoPanes ? defaults.reviewMode : selectedTemplate?.defaultReviewMode) ?? 'single',
-                rounds: maxReviewRounds, wait: defaults.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS,
+                review: t(`teamDraft.reviewMode.${effectiveReview}`),
+                rounds: maxReviewRounds, wait: formatDurationMs(defaults.draftWaitMs ?? DEFAULT_DRAFT_WAIT_MS),
                 start: t(startChoice === undefined && defaults.autoStartPanes !== undefined && (!hasUntrustedExecConfig || trustRepoConfig)
                   ? 'newWorkspace.fromRepo' : 'newWorkspace.fromForm'),
               })}</p>}
             </div>
-          )}
+          </details>
+        )}
         {/* Untrusted .24hours/workspace.json confirmation */}
         {hasUntrustedExecConfig && (
           <div
             data-testid="repo-config-trust-panel"
             className="space-y-2 rounded-lg border border-[var(--border-default)] border-l-2 border-l-amber-500 bg-[var(--bg-elevated)]/60 p-3 text-xs text-[var(--text-primary)]"
           >
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-              <div className="space-y-0.5">
-                <div className="font-semibold">
-                  {t('newWorkspace.repoConfigHeaderPrefix')}
-                  <code className="font-mono-code text-[0.6875rem]">
-                    {currentInspection?.repoConfigSummary?.sourcePath || '.24hours/workspace.json'}
-                  </code>
-                </div>
-                <p className="text-[0.6875rem] text-[var(--text-secondary)]">
-                  {pausedRepoFields.length > 0
-                    ? t('newWorkspace.repoConfigContains', {
-                        fields: pausedRepoFields.join(', '),
-                      })
-                    : t('newWorkspace.repoConfigFallbackFields')}
-                  {t('newWorkspace.repoConfigPausedHint')}
-                </p>
-              </div>
+            <div className="flex items-center gap-2">
+              <AlertTriangle aria-hidden className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <p className="font-semibold">{t(trustRepoConfig ? 'newWorkspace.applyConfig' : 'repoReview.paused')}</p>
             </div>
+            <code className="block text-[0.6875rem] text-[var(--text-secondary)]">.24hours/workspace.json</code>
+            {pausedRepoFields.length ? (
+              <ul aria-label={t('repoReview.includes')} className="list-disc space-y-1 pl-4 text-[0.6875rem] leading-relaxed">
+                {pausedRepoFields.map(field => <li key={field}>{field}</li>)}
+              </ul>
+            ) : <p className="text-[0.6875rem]">{t('newWorkspace.repoConfigFallbackFields')}</p>}
+            <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
+              {t(trustRepoConfig ? 'repoReview.hint' : 'newWorkspace.repoConfigPausedHint')}
+            </p>
             <label
               htmlFor={`${formId}-trust-repo-config`}
-              className="flex cursor-pointer items-start gap-2 pl-6 text-[0.6875rem] font-medium"
+              className="flex cursor-pointer items-start gap-2 border-t border-[var(--border-subtle)] pt-2 text-[0.6875rem] font-medium pointer-coarse:min-h-[44px]"
             >
               <input
                 id={`${formId}-trust-repo-config`}
@@ -864,10 +865,7 @@ export function WorkspaceCreatorForm({
                 onChange={(e) => setTrustRepoConfig(e.target.checked)}
                 className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-amber-600"
               />
-              <span>
-                {t('newWorkspace.trustCheckboxPrefix')}
-                {t('newWorkspace.trustCheckboxSuffix')}
-              </span>
+              <span>{t('newWorkspace.trustCheckbox')}</span>
             </label>
             {hasCustomRepoPanes && trustRepoConfig && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 pl-6 text-[0.6875rem] text-[var(--text-secondary)]">

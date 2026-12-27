@@ -1,50 +1,11 @@
-import { useState } from 'react';
-import { ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
-import type { RepoConfigTrustSummary } from '@24hours/shared';
-import { translate, useI18n, type Locale } from '../../i18n';
+import { useEffect, useState } from 'react';
+import { ShieldAlert, TriangleAlert } from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { formatPausedRepoConfigFields } from '../../utils/repoConfig';
+import { RepoConfigDialog } from './RepoConfigDialog';
 import { useAppStore } from '../../store/appStore';
 
-export function formatPausedRepoConfigFields(
-  summary: RepoConfigTrustSummary,
-  locale: Locale = 'en',
-): string[] {
-  const fields: string[] = [];
-  if (summary.hasVerifyCommands) {
-    fields.push(
-      summary.verifyCommandCount !== undefined
-        ? translate(locale, 'banners.pausedVerifyCommandsCount', {
-            count: summary.verifyCommandCount,
-          })
-        : translate(locale, 'banners.pausedVerifyCommands'),
-    );
-  }
-  if (summary.hasCustomPaneCommands) {
-    fields.push(
-      summary.customPaneCommandCount !== undefined
-        ? translate(locale, 'banners.pausedCustomPanesCount', {
-            count: summary.customPaneCommandCount,
-          })
-        : translate(locale, 'banners.pausedCustomPanes'),
-    );
-  }
-  if (summary.hasPatrols) {
-    fields.push(
-      summary.patrolCount !== undefined
-        ? translate(locale, 'banners.pausedPatrolsCount', { count: summary.patrolCount })
-        : translate(locale, 'banners.pausedPatrols'),
-    );
-  }
-  if (summary.disablesBlockGitPush) {
-    fields.push(translate(locale, 'banners.pausedDisablesBlockGitPush'));
-  }
-  if (summary.hasWorktreeSetupCommand) {
-    fields.push(translate(locale, 'banners.pausedWorktreeSetupCommand'));
-  }
-  if (summary.enablesAdvisorWatchdog) {
-    fields.push(translate(locale, 'banners.pausedEnablesAdvisorWatchdog'));
-  }
-  return fields;
-}
+export { formatPausedRepoConfigFields };
 
 export function InsecureNetworkBanner() {
   const { t } = useI18n();
@@ -97,75 +58,31 @@ export function InsecureNetworkBanner() {
 
 export function UntrustedRepoConfigBanner() {
   const { locale, t } = useI18n();
-  const activeWorkspace = useAppStore((s) => s.activeWorkspace);
-  const trustRepoConfig = useAppStore((s) => s.trustRepoConfig);
-  const [trusting, setTrusting] = useState(false);
+  const workspace = useAppStore(s => s.activeWorkspace);
+  const [reviewId, setReviewId] = useState<string | null>(null);
+  useEffect(() => setReviewId(null), [workspace?.id, workspace?.repoConfigTrusted]);
+  const summary = workspace?.untrustedRepoConfigSummary;
+  if (!workspace || workspace.repoConfigTrusted !== false || !summary) return null;
 
-  const summary = activeWorkspace?.untrustedRepoConfigSummary;
-  if (!activeWorkspace || activeWorkspace.repoConfigTrusted !== false || !summary) {
-    return null;
-  }
-
-  const pausedFields = formatPausedRepoConfigFields(summary, locale);
-
-  const handleTrust = async () => {
-    setTrusting(true);
-    try {
-      await trustRepoConfig(activeWorkspace.id, true);
-    } finally {
-      setTrusting(false);
-    }
-  };
-
+  const fields = formatPausedRepoConfigFields(summary, locale).join(' · ');
   return (
-    <div
-      data-testid="untrusted-repo-config-banner"
-      role="status"
-      className="shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-amber-500 bg-[var(--bg-surface)] px-3.5 py-2 text-xs text-[var(--text-primary)]"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-          <div className="min-w-0 space-y-0.5">
-            <div className="font-semibold text-[var(--text-primary)]">
-              {t('banners.untrustedTitlePrefix')}
-              <code className="font-mono-code rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5 text-[0.6875rem]">
-                {summary.sourcePath || '.24hours/workspace.json'}
-              </code>
-            </div>
-            <p className="text-[0.6875rem] leading-relaxed text-[var(--text-secondary)]">
-              {pausedFields.length > 0 ? (
-                <>
-                  {t('banners.untrustedPausedPrefix')}
-                  <span className="font-medium text-[var(--text-primary)]">
-                    {pausedFields.join(', ')}
-                  </span>
-                  {t('banners.untrustedPlusAutoStart')}
-                  {t('banners.untrustedPlusAutoStartEnd')}
-                </>
-              ) : (
-                <>
-                  {t('banners.untrustedFallbackPrefix')}
-                  {t('banners.untrustedFallbackMid')}
-                  {t('banners.untrustedFallbackEnd')}
-                </>
-              )}{' '}
-              {t('banners.untrustedInspectHint')}
-            </p>
-          </div>
+    <>
+      <div data-testid="untrusted-repo-config-banner" className="@container shrink-0 border-b border-[var(--border-subtle)] border-l-2 border-l-amber-500 bg-[var(--bg-surface)]">
+        <div className="flex min-h-9 items-center gap-2 px-2 text-xs @min-[24rem]:px-3.5">
+          <TriangleAlert aria-hidden className="size-4 shrink-0 text-amber-700 dark:text-amber-300" />
+          <span role="status" className="min-w-0 flex-1 truncate">
+            <span className="font-medium text-[var(--text-primary)]">{t('repoReview.paused')}</span>
+            <span className="ml-3 hidden text-[var(--text-secondary)] @min-[32rem]:inline" title={fields}>{fields}</span>
+          </span>
+          <button type="button" data-testid="trust-repo-config-button" aria-haspopup="dialog"
+            onClick={() => setReviewId(workspace.id)} title={t('repoReview.inspectTitle')}
+            className="focus-ring min-h-7 shrink-0 rounded-md px-2 font-medium text-[var(--accent-fg)] hover:bg-[var(--bg-hover)] pointer-coarse:min-h-[44px]">
+            {t('repoReview.inspect')}
+          </button>
         </div>
-
-        <button
-          type="button"
-          data-testid="trust-repo-config-button"
-          disabled={trusting}
-          onClick={() => void handleTrust()}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-800 px-3 py-1.5 text-xs font-medium text-white shadow-xs transition hover:bg-amber-700 disabled:opacity-50"
-        >
-          <ShieldCheck className="h-3.5 w-3.5" />
-          <span>{trusting ? t('banners.applying') : t('banners.trustAndApply')}</span>
-        </button>
       </div>
-    </div>
+      {reviewId === workspace.id && <RepoConfigDialog key={workspace.id} workspace={workspace}
+        onClose={() => setReviewId(null)} />}
+    </>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from '../src/components/layout/SecurityBanners';
 import { GuardrailsSection } from '../src/components/settings/GuardrailsSection';
 import { useAppStore } from '../src/store/appStore';
+import { apiClient, ApiClientError } from '../src/api/client';
 
 function makeWorkspace(overrides: Partial<WorkspaceConfig> = {}): WorkspaceConfig {
   return {
@@ -49,6 +50,7 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
   let root: Root;
   const originalLocale = useAppStore.getState().locale;
   const originalWorkspace = useAppStore.getState().activeWorkspace;
+  const originalWorkspaceId = useAppStore.getState().activeWorkspaceId;
   const originalUpdateWorkspace = useAppStore.getState().updateWorkspace;
   const originalInspectRepo = useAppStore.getState().inspectRepo;
 
@@ -75,6 +77,7 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     useAppStore.setState({
       locale: originalLocale,
       activeWorkspace: originalWorkspace,
+      activeWorkspaceId: originalWorkspaceId,
       updateWorkspace: originalUpdateWorkspace,
       inspectRepo: originalInspectRepo,
     });
@@ -242,6 +245,46 @@ describe('GuardrailsSection worktree pre-warm + short TMPDIR & SecurityBanners h
     expect(get('untrusted-repo-config-banner').textContent).toContain(
       '任务环境初始化脚本',
     );
+  });
+
+  it('loads the source only on request and requires a fresh choice after a configuration change', async () => {
+    const summary = { hasVerifyCommands: false, hasCustomPaneCommands: true, hasPatrols: false,
+      autoApprovePaneCount: 2, sourcePath: '/tmp/workspace/.24hours/workspace.json' };
+    const workspace = makeWorkspace({ repoConfigTrusted: false, untrustedRepoConfigSummary: summary });
+    useAppStore.setState({ locale: 'zh-CN', activeWorkspace: workspace, activeWorkspaceId: workspace.id });
+    const first = { workspaceId: workspace.id, repoConfigRevision: 'a'.repeat(64), summary, hasRepoConfig: true, autoStartPanes: false };
+    const second = { ...first, repoConfigRevision: 'b'.repeat(64), autoStartPanes: true };
+    const read = vi.spyOn(apiClient, 'reviewRepoConfig').mockResolvedValueOnce(first)
+      .mockResolvedValueOnce({ ...first, source: '{"version":1}' }).mockResolvedValue(second);
+    const save = vi.spyOn(apiClient, 'trustRepoConfig').mockRejectedValueOnce(new ApiClientError(409, 'REPO_CONFIG_CHANGED', 'changed'));
+    const click = async (id: string) => act(() => get(id).click());
+    await act(() => root.render(createElement(UntrustedRepoConfigBanner)));
+    expect(read).not.toHaveBeenCalled();
+    await click('trust-repo-config-button');
+    expect(get('repo-review').textContent).toContain('自动批准的终端（2 个）');
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(save).not.toHaveBeenCalled();
+    expect(query('repo-review-content')).toBeNull();
+    await click('repo-review-source');
+    expect(read).toHaveBeenLastCalledWith(workspace.id, expect.anything(), first.repoConfigRevision);
+    expect(get('repo-review-content').textContent).toBe('{"version":1}');
+    await click('repo-review-apply');
+    expect(save).toHaveBeenCalledExactlyOnceWith(workspace.id, true, first.repoConfigRevision);
+    expect(query('repo-review-apply')).toBeNull();
+    expect(get('repo-review-error').textContent).toContain('配置文件已变化');
+    await click('repo-review-reload');
+    expect(query('repo-review-content')).toBeNull();
+    expect(get('repo-review').textContent).toContain('自动启动终端');
+    await click('repo-review-cancel');
+    expect(query('repo-review')).toBeNull();
+    expect(save).toHaveBeenCalledTimes(1);
+    await click('trust-repo-config-button');
+    const other = { ...workspace, id: 'other' };
+    await act(() => useAppStore.setState({ activeWorkspace: other, activeWorkspaceId: other.id }));
+    expect(query('repo-review')).toBeNull();
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(() => useAppStore.setState({ activeWorkspace: workspace, activeWorkspaceId: workspace.id }));
+    expect(query('repo-review')).toBeNull();
   });
 
   it('offers opt-in recommended verify commands passively without auto-saving, and flags L3 validation errors clearly', async () => {

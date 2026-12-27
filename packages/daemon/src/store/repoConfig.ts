@@ -195,7 +195,7 @@ function configPath(repoPath: string): string {
   return join(resolve(repoPath), '.24hours', 'workspace.json');
 }
 
-function revision(content: string): string {
+export function repoConfigRevision(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
 
@@ -221,7 +221,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
   let digest = 'unreadable';
   try {
     const raw = readFileSync(path, 'utf8');
-    digest = revision(raw);
+    digest = repoConfigRevision(raw);
     const obj = JSON.parse(raw);
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('Expected a JSON object');
     parsed = obj;
@@ -270,6 +270,8 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
     };
   }
 
+  const autoApprovePaneCount = Array.isArray(parsed.panes)
+    ? parsed.panes.filter(pane => pane?.autoApprove === true).length : 0;
   const patrolCount = Array.isArray(parsed.patrols) ? parsed.patrols.length : 0;
 
   const hasVerifyCommands = verifyCommandCount > 0;
@@ -299,6 +301,7 @@ export function inspectRepoWorkspaceConfig(repoPath: string): RepoWorkspaceInspe
         sourcePath: path,
         verifyCommandCount,
         customPaneCommandCount,
+        ...(autoApprovePaneCount ? { autoApprovePaneCount } : {}),
         patrolCount,
       }
     : null;
@@ -429,9 +432,9 @@ export function syncRepoWorkspaceConfigToDisk(
     if (original) chmodSync(temporary, original.mode & 0o777);
     const current = lstatSync(filePath, { throwIfNoEntry: false });
     if (current?.ino !== original?.ino || current?.mode !== original?.mode) return false;
-    if (!force && revision(readFileSync(filePath, 'utf8')) !== expectedRevision) return false;
+    if (!force && repoConfigRevision(readFileSync(filePath, 'utf8')) !== expectedRevision) return false;
     renameSync(temporary, filePath);
-    onWritten(revision(serialized));
+    onWritten(repoConfigRevision(serialized));
     return true;
   } catch {
     return false;

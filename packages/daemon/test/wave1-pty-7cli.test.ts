@@ -2017,6 +2017,7 @@ describe('Explicit pane autoApprove flag, SQLite v16 migration & read-only hard 
     );
     const cycleWs = daemon.store.createWorkspace({ name: 'Trust Cycle', repoPath: trustCycleRepo });
     expect(cycleWs.repoConfigTrusted).toBe(false);
+    expect(cycleWs.untrustedRepoConfigSummary?.autoApprovePaneCount).toBe(1);
     const repoDevId = cycleWs.panes.find((p) => p.name === 'DevRepo')!.id;
     const userDevId = cycleWs.panes.find((p) => p.name === 'DevUser')!.id;
     expect(daemon.store.getPane(repoDevId)?.autoApprove).toBe(false);

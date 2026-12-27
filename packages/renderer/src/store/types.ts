@@ -392,7 +392,7 @@ export interface AppState {
 
   // Actions: Domain CRUD
   inspectRepo: (repoPath: string) => Promise<InspectRepoResponse>;
-  trustRepoConfig: (workspaceId: string, trust: boolean) => Promise<WorkspaceConfig | null>;
+  trustRepoConfig: (workspaceId: string, trust: boolean, repoConfigRevision?: string) => Promise<WorkspaceConfig | null>;
   createWorkspace: (payload: CreateWorkspaceRequest) => Promise<WorkspaceConfig>;
   applyTeamDraft: (payload: ApplyTeamDraftRequest) => Promise<ApplyTeamDraftResponse>;
   updateWorkspace: (payload: UpdateWorkspaceRequest) => Promise<void>;

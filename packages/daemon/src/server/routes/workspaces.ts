@@ -22,6 +22,7 @@ import {
   type ApplyTeamDraftResponse,
   type ListWorkspacesResponse,
   type WorkspaceGitCommitsScope,
+  type RepoConfigReview,
   type WorkspaceRuntimeSummary,
   type WorkspaceSnapshotResponse,
   type WorkspaceTaskSummary,
@@ -30,6 +31,7 @@ import {
 import { buildWorkspaceDigest } from '../../digest.js';
 import { generateTeamDraft } from '../../teamDraft.js';
 import { DaemonHttpError } from '../../errors.js';
+import { inspectRepoWorkspaceConfig, repoConfigRevision } from '../../store/repoConfig.js';
 import type { TeamDraftApplyRecord } from '../../store.js';
 import {
   listWorkspaceFiles,
@@ -777,6 +779,39 @@ export async function handleWorkspaceScopedRoutes(
   const section = parts[3];
 
   // --- TRUST REPO CONFIG ---
+  if (section === 'trust-config' && parts.length === 4 && method === 'GET') {
+    res.setHeader('Cache-Control', 'no-store');
+    const inspection = inspectRepoWorkspaceConfig(workspace.repoPath);
+    if (inspection.error) {
+      throw new DaemonHttpError(422, 'INVALID_REPO_CONFIG', 'Could not read a valid workspace configuration.');
+    }
+    const review: RepoConfigReview = {
+      workspaceId,
+      repoConfigRevision: inspection.revision,
+      hasRepoConfig: inspection.hasRepoConfig,
+      summary: inspection.summary,
+      autoStartPanes: inspection.raw?.autoStartPanes === true,
+    };
+    const sourceRevision = url.searchParams.get('source');
+    if (sourceRevision !== null) {
+      if (!inspection.hasRepoConfig || sourceRevision !== inspection.revision) {
+        throw new DaemonHttpError(409, 'REPO_CONFIG_CHANGED', 'Reload the repository configuration.');
+      }
+      // Use the file viewer's bounded, checkout-confined read. Never send
+      // source with a routine summary or display a truncated file as complete.
+      const file = await readWorkspaceFileContent({ workspaceId, rootPath: workspace.repoPath },
+        '.24hours/workspace.json', 1024 * 1024);
+      if (file.truncated || file.content === null) {
+        throw new DaemonHttpError(422, 'REPO_CONFIG_NOT_PREVIEWABLE', 'Cannot show this file in full.');
+      }
+      if (repoConfigRevision(file.content) !== sourceRevision) {
+        throw new DaemonHttpError(409, 'REPO_CONFIG_CHANGED', 'Reload the repository configuration.');
+      }
+      review.source = file.content;
+    }
+    sendJson(res, 200, review, corsHeaders);
+    return true;
+  }
   if (section === 'trust-config' && parts.length === 4 && method === 'POST') {
     const raw = await readJsonBody(req);
     const validated = validateTrustRepoConfigRequest(raw);
@@ -794,7 +829,7 @@ export async function handleWorkspaceScopedRoutes(
     const previousReviewMode = workspace.reviewMode ?? DEFAULT_REVIEW_MODE;
     const previousMergeAuthority = workspace.mergeAuthority ?? DEFAULT_MERGE_AUTHORITY;
     const previousMaxReviewRounds = workspace.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
-    const result = ctx.store.setWorkspaceRepoConfigTrust(workspaceId, validated.data.trust);
+    const result = ctx.store.setWorkspaceRepoConfigTrust(workspaceId, validated.data.trust, validated.data.repoConfigRevision);
     if (!result) {
       sendError(
         res,

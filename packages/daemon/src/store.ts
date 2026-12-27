@@ -443,8 +443,9 @@ export class DaemonStore {
   setWorkspaceRepoConfigTrust(
     workspaceId: string,
     trust: boolean,
+    expectedRevision?: string,
   ): { workspace: WorkspaceConfig; appliedPatrols: PatrolConfig[] } | undefined {
-    return workspacesPanes.setWorkspaceRepoConfigTrust(this.ctx, workspaceId, trust);
+    return workspacesPanes.setWorkspaceRepoConfigTrust(this.ctx, workspaceId, trust, expectedRevision);
   }
 
   updateWorkspace(id: string, req: UpdateWorkspaceRequest): WorkspaceConfig | undefined {

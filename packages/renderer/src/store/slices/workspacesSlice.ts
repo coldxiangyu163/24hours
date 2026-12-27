@@ -337,10 +337,10 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
     return apiClient.inspectRepo(repoPath);
   },
 
-  trustRepoConfig: async (workspaceId, trust) => {
+  trustRepoConfig: async (workspaceId, trust, repoConfigRevision) => {
     const seqBefore = ++syncState.workspaceEventSeq;
     try {
-      const workspace = await apiClient.trustRepoConfig(workspaceId, trust);
+      const workspace = await apiClient.trustRepoConfig(workspaceId, trust, repoConfigRevision);
       if (!commitWorkspaceEdit(workspace, seqBefore) || seqBefore < syncState.workspaceTargetSeq) {
         return null;
       }
@@ -365,6 +365,8 @@ export const createWorkspacesSlice: AppSliceCreator<WorkspacesSlice> = (set, get
       return workspace;
     } catch (err) {
       if (seqBefore < syncState.workspaceTargetSeq) return null;
+      // The review dialog provides an inline conflict and a read-only reload.
+      if (repoConfigRevision !== undefined) throw err;
       get().pushToast({
         title: translate(get().locale, 'toast.workspace.trustFailed'),
         description: getErrorMessage(err),

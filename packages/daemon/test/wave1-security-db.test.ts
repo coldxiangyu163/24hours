@@ -12,6 +12,7 @@ import {
   HOOK_ENV_VARS,
   type DaemonHealth,
   type InspectRepoResponse,
+  type RepoConfigReview,
   type ListWorkspacesResponse,
   type PaneConfig,
   type PatrolConfig,
@@ -1140,6 +1141,32 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     };
     expect(rawOnDisk.verifyCommands).toHaveLength(1);
 
+    const url = daemon.url + API_ROUTES.workspaceTrustConfig(created.id);
+    const review = await fetch(url);
+    expect(review.headers.get('cache-control')).toBe('no-store');
+    const preview = await review.json() as RepoConfigReview;
+    expect(preview).toMatchObject({
+      workspaceId: created.id, repoConfigRevision: inspection.repoConfigRevision,
+      summary: { hasVerifyCommands: true, hasCustomPaneCommands: true, hasPatrols: true },
+    });
+    expect(preview.source).toBeUndefined();
+    expect(JSON.stringify(preview)).not.toContain('echo untrusted');
+    const source = await fetch(url + '?source=' + preview.repoConfigRevision);
+    const original = readFileSync(join(cfgDir, 'workspace.json'), 'utf8');
+    expect((await source.json() as RepoConfigReview).source).toBe(original);
+    const apply = (repoConfigRevision: string) => fetch(url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trust: true, repoConfigRevision }),
+    });
+    writeFileSync(join(cfgDir, 'workspace.json'), original.replace('echo untrusted', 'echo later'));
+    expect((await fetch(url + '?source=' + preview.repoConfigRevision)).status).toBe(409);
+    expect((await apply(preview.repoConfigRevision)).status).toBe(409);
+    expect(daemon.store.getWorkspace(created.id)).toMatchObject({ repoConfigTrusted: false, verifyCommands: [], patrols: [] });
+    writeFileSync(join(cfgDir, 'workspace.json'), '{ invalid JSON');
+    expect((await fetch(url)).status).toBe(422);
+    expect((await apply(preview.repoConfigRevision)).status).toBe(409);
+    writeFileSync(join(cfgDir, 'workspace.json'), original);
+
     // 5. Invalid trust-config body -> 400 VALIDATION_ERROR
     const badTrust = await fetch(`${daemon.url}${API_ROUTES.workspaceTrustConfig(created.id)}`, {
       method: 'POST',
@@ -1148,12 +1175,8 @@ describe('Wave 1 API: PATCH validation, null clearing, inspect-repo, repoPath va
     });
     expect(badTrust.status).toBe(400);
 
-    // 6. Explicit POST /trust-config { trust: true } -> applies verifyCommands, pane command/args, patrols
-    const trustRes = await fetch(`${daemon.url}${API_ROUTES.workspaceTrustConfig(created.id)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trust: true }),
-    });
+    // 6. Apply only the reviewed bytes.
+    const trustRes = await apply(preview.repoConfigRevision);
     expect(trustRes.status).toBe(200);
     const { workspace: trusted } = (await trustRes.json()) as { workspace: WorkspaceConfig };
     expect(trusted.repoConfigTrusted).toBe(true);

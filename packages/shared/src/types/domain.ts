@@ -818,6 +818,8 @@ export interface RepoConfigTrustSummary {
   sourcePath: string;
   verifyCommandCount?: number;
   customPaneCommandCount?: number;
+  /** Explicit requests in the file. Existing local policy may keep them disabled. */
+  autoApprovePaneCount?: number;
   patrolCount?: number;
 }
 

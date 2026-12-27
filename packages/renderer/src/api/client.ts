@@ -77,6 +77,7 @@ import {
   type TransferTaskRequest,
   type TransferTaskResponse,
   type TrustRepoConfigRequest,
+  type RepoConfigReview,
   type UpdateCollaborationPreferencesRequest,
   type UpdatePaneRequest,
   type UpdatePatrolRequest,
@@ -350,12 +351,25 @@ export class DaemonApiClient {
     });
   }
 
-  async trustRepoConfig(workspaceId: string, trust: boolean): Promise<WorkspaceConfig> {
-    const payload: TrustRepoConfigRequest = { trust };
+  async reviewRepoConfig(workspaceId: string, signal: AbortSignal, sourceRevision?: string): Promise<RepoConfigReview> {
+    const query = sourceRevision ? '?source=' + encodeURIComponent(sourceRevision) : '';
+    const result = await this.request<RepoConfigReview>(API_ROUTES.workspaceTrustConfig(workspaceId) + query, {
+      cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    });
+    if (result?.workspaceId !== workspaceId || !/^(?:missing|[a-f0-9]{64})$/.test(result.repoConfigRevision) ||
+        typeof result.hasRepoConfig !== 'boolean' || typeof result.autoStartPanes !== 'boolean' ||
+        (sourceRevision && (result.repoConfigRevision !== sourceRevision || typeof result.source !== 'string'))) {
+      throw new Error('Unexpected repository configuration preview.');
+    }
+    return result;
+  }
+
+  async trustRepoConfig(workspaceId: string, trust: boolean, repoConfigRevision?: string): Promise<WorkspaceConfig> {
+    const payload: TrustRepoConfigRequest = { trust, repoConfigRevision };
     const res = await this.request<WorkspaceResponse | WorkspaceConfig>(
       API_ROUTES.workspaceTrustConfig(workspaceId),
       {
-        method: 'POST',
+        method: 'POST', signal: AbortSignal.timeout(15_000),
         body: JSON.stringify(payload),
       },
     );

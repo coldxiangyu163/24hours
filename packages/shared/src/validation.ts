@@ -818,6 +818,10 @@ export function validateTrustRepoConfigRequest(
   if (typeof input.trust !== 'boolean') {
     errors.push('trust must be a boolean.');
   }
+  if (input.repoConfigRevision !== undefined && (typeof input.repoConfigRevision !== 'string' ||
+      !/^(?:missing|[a-f0-9]{64})$/.test(input.repoConfigRevision))) {
+    errors.push('repoConfigRevision must identify a reviewed repository configuration.');
+  }
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, data: input as unknown as TrustRepoConfigRequest };
 }

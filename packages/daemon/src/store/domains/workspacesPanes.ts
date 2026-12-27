@@ -424,11 +424,17 @@ export function setWorkspaceRepoConfigTrust(
   ctx: StoreContext,
   workspaceId: string,
   trust: boolean,
+  expectedRevision?: string,
 ): { workspace: WorkspaceConfig; appliedPatrols: PatrolConfig[] } | undefined {
   const existing = getWorkspace(ctx, workspaceId);
   if (!existing) return undefined;
 
   const inspection = inspectRepoWorkspaceConfig(existing.repoPath);
+  // Compare the same read that supplies the values applied below. An HTTP
+  // preflight alone leaves a gap between deciding and loading the settings.
+  if ((expectedRevision !== undefined && expectedRevision !== inspection.revision) || (trust && inspection.error)) {
+    throw new DaemonHttpError(409, 'REPO_CONFIG_CHANGED', 'Check the current repository configuration before applying it.');
+  }
   const repoCfg = inspection.raw;
   const now = nextWorkspaceUpdatedAt(existing.updatedAt);
   const appliedPatrols: PatrolConfig[] = [];
