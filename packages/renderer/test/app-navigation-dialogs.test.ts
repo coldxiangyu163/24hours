@@ -178,24 +178,25 @@ describe('app navigation dialogs on mobile', () => {
     expect(read.mock.calls.at(-1)![0].aborted).toBe(true);
   });
 
+  const workspace = (id: string): WorkspaceConfig => ({
+    id, name: id, repoPath: '/' + id, defaultBranch: 'main', worktreeEnabled: true, autoStartPanes: false,
+    maxReviewRounds: 2, draftWaitMs: 1000, stallTimeoutMs: 60000, verifyCommands: [], panes: [], patrols: [],
+    createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
+  });
+  const response = (id: string, hours: 24 | 168): DeliveryOverview => ({
+    workspaceId: id, observedAt: '2026-01-01T00:00:00Z', sinceHours: hours,
+    resources: { workspaceId: id, observedAt: '2026-01-01T00:00:00Z', skills: [], members: [], recommended: {} },
+    memory: { workspaceId: id, targetBranch: 'main', notes: [] }, recentFailures: [], patrolSignals: [],
+    plans: [], plansTruncated: false, orders: [], ordersTruncated: false,
+    digest: {
+      mergedCount: 1, mergedTasks: [{ id: 'merged', title: 'Result for ' + id, mergedAt: '2026-01-01T00:00:00Z' }],
+      reviews: { approvedCount: 0, escalatedCount: 0, reworkRounds: 0, affectedTaskCount: 0, changesRequestedCount: 0, reviewFeedbackHandoffCount: 0 },
+      patrols: { totalRuns: 0, quietRuns: 0, dedupedRuns: 0, skippedRuns: 0, zeroTokenSkippedRuns: 0, wakeCount: 0, quietRatePct: null },
+    },
+  });
+
   it('opens delivery from mobile navigation and drops late responses from the previous workspace', async () => {
-    const workspace = (id: string): WorkspaceConfig => ({
-      id, name: id, repoPath: '/' + id, defaultBranch: 'main', worktreeEnabled: true, autoStartPanes: false,
-      maxReviewRounds: 2, draftWaitMs: 1000, stallTimeoutMs: 60000, verifyCommands: [], panes: [], patrols: [],
-      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
-    });
     const first = workspace('Alpha'), second = workspace('Beta');
-    const response = (id: string, hours: 24 | 168): DeliveryOverview => ({
-      workspaceId: id, observedAt: '2026-01-01T00:00:00Z', sinceHours: hours,
-      resources: { workspaceId: id, observedAt: '2026-01-01T00:00:00Z', skills: [], members: [], recommended: {} },
-      memory: { workspaceId: id, targetBranch: 'main', notes: [] }, recentFailures: [], patrolSignals: [],
-      plans: [], plansTruncated: false, orders: [], ordersTruncated: false,
-      digest: {
-        mergedCount: 1, mergedTasks: [{ id: 'merged', title: 'Result for ' + id, mergedAt: '2026-01-01T00:00:00Z' }],
-        reviews: { approvedCount: 0, escalatedCount: 0, reworkRounds: 0, affectedTaskCount: 0, changesRequestedCount: 0, reviewFeedbackHandoffCount: 0 },
-        patrols: { totalRuns: 0, quietRuns: 0, dedupedRuns: 0, skippedRuns: 0, zeroTokenSkippedRuns: 0, wakeCount: 0, quietRatePct: null },
-      },
-    });
     let release!: (overview: DeliveryOverview) => void;
     const read = vi.spyOn(apiClient, 'getDelivery').mockImplementation((id, hours) => id === first.id
       ? new Promise(resolve => { release = resolve; }) : Promise.resolve(response(id, hours)));
@@ -221,6 +222,52 @@ describe('app navigation dialogs on mobile', () => {
     await act(async () => item('delivery-refresh').click());
     expect(item('delivery-home').querySelector('[role="alert"]')).toBeTruthy();
     expect(item('delivery-home').textContent).not.toContain('Result for Alpha');
+  });
+
+  it('separates queued assignments, runnable steps and blocked orders without opening a second task', async () => {
+    const ws = workspace('Delivery');
+    const overview = response(ws.id, 24);
+    const plan: DeliveryOverview['plans'][number] = {
+      externalId: 'plan', goal: 'Release', status: 'ready', nextStepId: 'step', expectedBaseSha: 'a'.repeat(40),
+      autoAdvanceOnMerge: false, paused: false, total: 2, completed: 1, blockers: [],
+    };
+    const order: DeliveryOverview['orders'][number] = {
+      externalId: 'work', goal: 'Publish', taskId: 'task', taskNumber: 1, status: 'waiting',
+      owner: { paneId: 'dev', name: 'Lin', adapterId: 'pi' }, attemptId: 'one', attempt: 1, maxAttempts: 2,
+      blockers: ['LANE_BUSY'], next: 'start_when_available', accepted: false, checks: 1, passed: 0, approved: 0, reviews: 1, risks: 0,
+    };
+    const get = vi.spyOn(apiClient, 'getDelivery').mockResolvedValue({ ...overview, orders: [order], plans: [plan] });
+    vi.spyOn(apiClient, 'getPlan').mockRejectedValue(new Error('Offline'));
+    const manage = vi.spyOn(apiClient, 'managePlan');
+    await act(async () => {
+      useAppStore.setState({ workspaces: [ws], activeWorkspace: ws, activeWorkspaceId: ws.id,
+        loadingWorkspaces: false, tasks: [], panes: [], handoffs: [], activeView: 'delivery' });
+      await import('../src/components/delivery/DeliveryHome');
+    });
+    expect(item('delivery-stat-running').textContent).toContain('0');
+    expect(item('delivery-queue').textContent).toContain('Publish');
+    expect(item('delivery-stat-decisions').textContent).toContain('1');
+    await act(async () => item('delivery-decision-plan-plan').click());
+    expect(item('delivery-plan-plan').getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(item('delivery-plan-plan'));
+    await act(async () => item('plan-advance').click());
+    expect(item('plan-advance-confirm')).toBeTruthy();
+    expect(manage).not.toHaveBeenCalled();
+    get.mockResolvedValueOnce({ ...overview, orders: [{ ...order, blockers: [] }], plans: [{ ...plan, paused: true,
+      status: 'blocked', nextStepId: undefined, blockers: ['PLAN_PAUSED'] }] });
+    await act(async () => item('delivery-refresh').click());
+    expect(item('delivery-stat-decisions').textContent).toContain('1');
+    expect(item('delivery-order-task').textContent).toContain('Ready to start');
+    expect(host.querySelector('[data-testid="plan-advance-confirm"]')).toBeNull();
+    get.mockResolvedValueOnce({ ...overview, orders: [{ ...order, status: 'blocked', blockers: ['ORDER_BASE_CHANGED'] }],
+      plans: [{ ...plan, status: 'blocked', nextStepId: undefined, activeStepId: 'work', blockers: ['PLAN_STEP_NEEDS_ATTENTION'] }] });
+    await act(async () => item('delivery-refresh').click());
+    expect(item('delivery-stat-decisions').textContent).toContain('1');
+    expect(host.querySelector('[data-testid="delivery-decision-plan-plan"]')).toBeNull();
+    get.mockResolvedValueOnce({ ...overview, ordersTruncated: true });
+    await act(async () => item('delivery-refresh').click());
+    expect(item('delivery-home').textContent).not.toContain('No decisions are waiting');
+    expect(manage).not.toHaveBeenCalled();
   });
 
   it('keeps the workspace dialog in place when Ctrl+K is pressed inside it', () => {

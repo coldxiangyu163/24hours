@@ -103,6 +103,7 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.next.inspect_local_merge': '本地合并记录尚未确认，请先核对历史。',
   'order.next.confirm_local_merge': '校验和独立评审均对应此版本，仍需确认本地合并。',
   'order.next.start_when_available': '前一项工作完成后即可派发。',
+  'order.next.readyToStart': '现在可以开始，请确认派发。',
   'order.next.inspect_without_resending': '核对原终端与动态记录，暂勿重复派发。',
   'order.next.check_assignment': '派发未送达，请确认接收人。',
   'order.next.decide_rework': '已到退修上限，请核对证据并决定下一步。',
@@ -122,6 +123,7 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.next.start_recipient': '请启动接收任务的终端。',
 
   // Blocking conditions
+  'order.blocker.PLAN_PAUSED': '所属计划已暂停。请先恢复计划，再确认派发。',
   'order.blocker.ORDER_BASE_CHANGED': '目标分支已偏离委托起点。',
   'order.blocker.ORDER_POLICY_CHANGED': '工作区校验或评审设置已变化。',
   'order.blocker.ORDER_REVIEWER_CHANGED': '评审成员或客户端已变更。',
@@ -165,6 +167,9 @@ export const DELIVERY_ZH_CN: Record<keyof typeof DELIVERY_EN, string> = {
   'order.home.availability': '团队资源',
   'order.home.patrols': '巡检情况',
   'order.home.healthy': '当前没有待决事项',
+  'order.home.partial': '已显示的记录中没有待决事项，更早的工作尚未核对。',
+  'order.home.queued': '等待派发 · {n}',
+  'order.home.planPending': '等待确认下一步',
   'order.home.empty': '这段时间没有合并记录。',
   'order.home.emptyWork': '没有进行中的委托。',
   'order.home.board': '打开看板',

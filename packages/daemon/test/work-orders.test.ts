@@ -491,6 +491,21 @@ describe('work plan intake and advancement', () => {
     expect(f.store.countHandoffs(f.ws.id, { taskId: f.store.getOrder(f.finish.externalId)!.taskId })).toBe(1);
   });
 
+  it('never offers a paused step for dispatch when the local target becomes free', async () => {
+    const f = await setupPlan();
+    const busy = f.store.createTask(f.ws.id, { title: 'Prior task', status: 'active' })!;
+    await f.call(f.collection, f.plan);
+    const queued = await f.show();
+    expect(queued).toMatchObject({ status: 'waiting', blockers: ['LANE_BUSY'], actions: [] });
+    await f.call(f.path + '/pause', {});
+    f.store.updateTask(f.ws.id, busy.id, { status: 'done' });
+    expect(await f.show()).toMatchObject({ status: 'waiting', blockers: ['PLAN_PAUSED'], actions: [] });
+    expect((await f.action('start', { attemptId: queued.attemptId })).status).toBe(409);
+    await f.call(f.path + '/resume', {});
+    expect(await f.show()).toMatchObject({ status: 'waiting', blockers: [], actions: ['start'] });
+    expect(f.store.countHandoffs(f.ws.id, { taskId: queued.taskId })).toBe(0);
+  });
+
   it('does not replay a paused merge or silently rebase onto unrelated changes', async () => {
     const f = await setupPlan(true);
     await f.call(f.collection, f.plan);

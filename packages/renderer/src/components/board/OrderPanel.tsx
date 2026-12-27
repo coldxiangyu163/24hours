@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowRight, Check, ChevronRight, Circle, CircleAlert, FileCode2, GitBranch, RefreshCw, RotateCcw, ShieldCheck } from 'lucide-react';
 import { canReceiveTaskPrompt, fullOrderSha, isRecord, type OrderMeasurement, type OrderReceipt, type PaneConfig, type Task } from '@24hours/shared';
 import { EN_MESSAGES, useI18n, type TranslationKey } from '../../i18n';
@@ -24,6 +24,7 @@ type Translate = ReturnType<typeof useI18n>['t'];
 
 export function orderNext(t: Translate, receipt: Pick<OrderReceipt, 'next' | 'blockers' | 'waitingFor'>) {
   if (receipt.waitingFor) return t(`order.wait.${receipt.waitingFor.reason}`, { name: receipt.waitingFor.name });
+  if (receipt.next === 'start_when_available' && !receipt.blockers.length) return t('order.next.readyToStart');
   const blocker = receipt.blockers.map(b => 'order.blocker.' + b).find(key => Object.hasOwn(EN_MESSAGES, key));
   const key = blocker ?? 'order.next.' + receipt.next;
   return t(Object.hasOwn(EN_MESSAGES, key) ? key as TranslationKey : 'order.next.resolve_blocker');
@@ -82,6 +83,9 @@ function OrderActions({ state, receipt, panes, onChanges, onFeedback, onPane }: 
   const missing = (receipt.synthesis ? [...receipt.reviewers, receipt.synthesis] : receipt.reviewers).filter(v => v.canRedeliver && v.delivery.id);
   const disabled = state.loading || state.saving || changed;
   const maySend = typeof form === 'object' ? missing.some(v => v.delivery.id === form.handoffId) : form && actions.includes(form);
+  useEffect(() => {
+    if (form === 'start' && !maySend) setForm(undefined);
+  }, [form, maySend]);
   if (form && maySend) return (
     <form data-testid="order-action-form" className="space-y-2.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)]/40 p-3"
       onSubmit={event => {

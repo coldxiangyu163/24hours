@@ -37,9 +37,14 @@ function Rows({ children, limit = 5 }: { children: ReactNode[]; limit?: number }
   </>;
 }
 
+function needsDecision(order: DeliveryItem) {
+  return !!order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status) ||
+    order.status === 'waiting' && !order.blockers.length;
+}
+
 function OrderRow({ order, open }: { order: DeliveryItem; open: () => void }) {
   const { t } = useI18n();
-  const issue = order.waitingFor || ['unknown', 'rework', 'blocked'].includes(order.status);
+  const issue = needsDecision(order);
   const Icon = order.accepted ? ShieldCheck : issue ? CircleAlert : Clock3;
   return <button type="button" className={row} onClick={open} data-testid={'delivery-order-' + order.taskId}>
     <Icon aria-hidden className={'mt-0.5 size-4 shrink-0 self-start ' + (order.accepted ? green : issue ? amber : 'text-[var(--accent-fg)]')} />
@@ -78,6 +83,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const [pinned, setPinned] = useState(() => readStorage(startupKey) === '1');
   const [prefError, setPrefError] = useState(false);
   const [intake, setIntake] = useState<'form' | 'json'>();
+  const [revealPlan, setRevealPlan] = useState<{ id: string }>();
   const [hours, setHours] = useState<24 | 168>(24);
   const { data, refresh, busy, error } = useDelivery(workspace.id, hours);
   const tasks = useAppStore(s => s.tasks);
@@ -116,9 +122,13 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
     } catch { if (valid()) setMissing(true); }
     finally { if (valid()) setOpening(undefined); }
   };
-  const issues = data?.orders.filter(o => o.waitingFor || ['blocked', 'unknown', 'rework'].includes(o.status)) ?? [];
+  const issues = data?.orders.filter(needsDecision) ?? [];
   const accepted = data?.orders.filter(o => o.accepted) ?? [];
-  const active = data?.orders.filter(o => !issues.includes(o) && !accepted.includes(o)) ?? [];
+  const queued = data?.orders.filter(o => o.status === 'waiting' && !needsDecision(o)) ?? [];
+  const active = data?.orders.filter(o => !needsDecision(o) && !o.accepted && o.status !== 'waiting') ?? [];
+  const planIssues = data?.plans.filter(plan => !plan.paused && (plan.status === 'ready' ||
+    plan.status === 'blocked' && !issues.some(o => o.externalId === plan.activeStepId))) ?? [];
+  const partial = data?.ordersTruncated || data?.plansTruncated;
   const others = tasks.filter(task => !orderId(task) && !task.archived && (task.status === 'active' || task.status === 'review') &&
     !attention.some(i => 'taskId' in i && i.taskId === task.id));
   const showOrder = (order: DeliveryItem) => <OrderRow key={order.taskId} order={order} open={() => void openTask(order.taskId)} />;
@@ -126,6 +136,17 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
   const signals = data?.patrolSignals ?? [];
   const decisions = [
     ...issues.map(showOrder),
+    ...planIssues.map(plan => <button type="button" key={'plan-' + plan.externalId} className={row}
+      data-testid={'delivery-decision-plan-' + plan.externalId} onClick={() => setRevealPlan({ id: plan.externalId })}>
+      <CircleAlert aria-hidden className={'size-4 shrink-0 ' + amber} />
+      <span className="min-w-0 flex-1 space-y-1">
+        <span className="block text-[0.8125rem] font-medium">{plan.goal}</span>
+        <span className={small + ' block'}>{t(plan.status === 'ready' ? 'order.home.planPending' : 'order.home.planBlocked')}
+          {plan.nextStepId && <> · <code>{plan.nextStepId}</code></>}
+        </span>
+      </span>
+      <ChevronRight aria-hidden className="size-4 shrink-0 text-[var(--text-muted)]" />
+    </button>),
     ...signals.filter(signal => signal.kind === 'isolated' || signal.taskId &&
         tasks.some(task => task.id === signal.taskId && task.status === 'inbox') &&
         !attention.some(item => 'taskId' in item && item.taskId === signal.taskId))
@@ -274,7 +295,7 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                   </button>}
                 </h3>
                 {decisions.length ? <Rows>{decisions}</Rows> : <p className="flex items-center gap-2 px-4 pb-4 pt-1 text-xs text-[var(--text-secondary)]">
-                  <Check aria-hidden className={'size-4 ' + green} />{t('order.home.healthy')}
+                  {partial ? t('order.home.partial') : <><Check aria-hidden className={'size-4 ' + green} />{t('order.home.healthy')}</>}
                 </p>}
               </section>
               <section className={panel + ' focus-ring-inset'} tabIndex={-1} id="delivery-accepted">
@@ -316,12 +337,17 @@ export function DeliveryHome({ workspace, onOpenDigest, onOpenInbox }: Props) {
                   </button>
                 </h3>
                 {work.length ? <Rows>{work}</Rows> : <p className={small + ' px-4 pb-4'}>{t('order.home.emptyWork')}</p>}
+                {queued.length > 0 && <div className="border-t border-[var(--border-subtle)]" data-testid="delivery-queue">
+                  <h4 className={heading}>{t('order.home.queued', { n: queued.length })}</h4>
+                  <Rows limit={3}>{queued.map(showOrder)}</Rows>
+                </div>}
               </section>
               <AuditPanel workspaceId={workspace.id} hours={hours} observedAt={data.observedAt} />
               {data.memory && <MemoryPanel memory={data.memory} failures={data.recentFailures} refresh={refresh} openTask={openTask} />}
             </div>
             <div className="min-w-0 space-y-4">
-              {data.plans.length > 0 && <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh} openTask={openTask} />}
+              {data.plans.length > 0 && <PlanPanel workspaceId={workspace.id} plans={data.plans} refresh={refresh}
+                reveal={revealPlan} openTask={openTask} />}
               <TeamPanel report={data.resources} refresh={refresh} />
               <section className={panel}>
                 <h3 className={heading}>{t('order.home.patrols')}</h3>

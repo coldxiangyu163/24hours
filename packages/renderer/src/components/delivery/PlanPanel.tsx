@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronRight, Pause, Play } from 'lucide-react';
 import type { DeliveryPlan, PlanReceipt } from '@24hours/shared';
 import { apiClient } from '../../api/client';
@@ -8,6 +8,7 @@ import { amber, heading, outline, panel, primary, small, soft } from './styles';
 interface Props {
   workspaceId: string;
   plans: DeliveryPlan[];
+  reveal?: { id: string };
   refresh: () => void;
   openTask: (id: string) => void;
 }
@@ -22,7 +23,7 @@ export function PlanPanel({ plans, ...props }: Props) {
   </section>;
 }
 
-function Plan({ plan, workspaceId, openTask, refresh }: Omit<Props, 'plans'> & { plan: DeliveryPlan }) {
+function Plan({ plan, workspaceId, openTask, refresh, reveal }: Omit<Props, 'plans'> & { plan: DeliveryPlan }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<PlanReceipt>();
@@ -32,12 +33,26 @@ function Plan({ plan, workspaceId, openTask, refresh }: Omit<Props, 'plans'> & {
   const id = plan.externalId;
   const step = plan.nextStepId;
   const key = step + '/' + plan.expectedBaseSha;
+  const toggle = useRef<HTMLButtonElement>(null);
+  const previous = useRef(reveal);
+  useEffect(() => {
+    if (previous.current === reveal) return;
+    previous.current = reveal;
+    if (reveal?.id !== id) return;
+    setExpanded(true);
+    setConfirm(undefined);
+    toggle.current?.focus({ preventScroll: true });
+    toggle.current?.scrollIntoView({ block: 'center' });
+  }, [reveal, id]);
+  useEffect(() => { setConfirm(undefined); }, [key]);
   useEffect(() => {
     if (!expanded) return;
     let active = true;
     setDetail(undefined);
     void apiClient.getPlan(workspaceId, id).then(res => {
-      if (active && res.externalId === id && res.workspaceId === workspaceId) setDetail(res);
+      if (!active) return;
+      if (res.externalId !== id || res.workspaceId !== workspaceId || !Array.isArray(res.steps)) setError(true);
+      else setDetail(res);
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
   }, [expanded, workspaceId, id, key, plan.status, plan.completed, plan.activeStepId]);
@@ -57,7 +72,7 @@ function Plan({ plan, workspaceId, openTask, refresh }: Omit<Props, 'plans'> & {
   const blocker = plan.blockers.includes('PLAN_TARGET_CHANGED') ? 'order.home.planMoved'
     : plan.blockers.includes('PLAN_POLICY_CHANGED') ? 'order.home.planPolicy' : 'order.home.planBlocked';
   return <div className="space-y-2 px-4 py-3 text-xs text-[var(--text-secondary)]">
-    <button type="button" className="focus-ring block w-full rounded-sm text-left" aria-expanded={expanded}
+    <button type="button" ref={toggle} className="focus-ring block w-full rounded-sm text-left" aria-expanded={expanded}
       onClick={() => { setExpanded(!expanded); setError(false); setConfirm(undefined); }} data-testid={'delivery-plan-' + id}>
       <span className="flex items-start gap-1.5 text-[0.8125rem] font-medium leading-snug text-[var(--text-primary)]">
         <ChevronRight className={'mt-0.5 size-3.5 shrink-0 ' + (expanded ? 'rotate-90' : '')} aria-hidden />{plan.goal}
@@ -72,20 +87,6 @@ function Plan({ plan, workspaceId, openTask, refresh }: Omit<Props, 'plans'> & {
           i === plan.completed && plan.activeStepId ? 'bg-[var(--accent-fg)]' : 'bg-[var(--border-default)]')} />)}</span>
     </button>
     {plan.status === 'blocked' && !plan.paused && <p className={amber}>{t(blocker)}</p>}
-    {expanded && <>
-      <code className={small}>{id}</code>
-      {!detail && !error && <p role="status">{t('common.loading')}</p>}
-      {detail && <ol className="space-y-1.5">
-        {detail.steps.map((s, index) => <li key={s.externalId} className="space-y-1 border-l-2 border-[var(--border-default)] pl-2">
-          {s.taskId ? <button type="button" className="focus-ring rounded text-left font-medium text-[var(--accent-fg)] hover:underline"
-            onClick={() => openTask(s.taskId!)}>{index + 1}. {s.goal} <ArrowUpRight aria-hidden className="inline size-3" /></button>
-            : <span>{index + 1}. {s.goal}</span>}
-          <p className={small}><code>{s.externalId}</code> · {t(s.status === 'pending' ? 'order.status.waiting' :
-            s.status === 'eligible' ? 'order.home.planReady' : `order.status.${s.status}`)}</p>
-          {!!s.dependsOn.length && <p className={small}>{t('order.predecessors')} · {s.dependsOn.join(', ')}</p>}
-        </li>)}
-      </ol>}
-    </>}
     {error && <p role="alert" className={amber}>{t('order.home.planFailed')}</p>}
     {step && confirm === key ? <div className="space-y-1.5">
       <p>{t('order.home.confirmNext', { step, sha: plan.expectedBaseSha.slice(0, 8) })}</p>
@@ -103,5 +104,19 @@ function Plan({ plan, workspaceId, openTask, refresh }: Omit<Props, 'plans'> & {
           {t(plan.paused ? 'order.home.resume' : 'order.home.pause')}
         </button>}
     </div>}
+    {expanded && <>
+      <code className={small}>{id}</code>
+      {!detail && !error && <p role="status">{t('common.loading')}</p>}
+      {detail && <ol className="space-y-1.5">
+        {detail.steps.map((s, index) => <li key={s.externalId} className="space-y-1 border-l-2 border-[var(--border-default)] pl-2">
+          {s.taskId ? <button type="button" className="focus-ring rounded text-left font-medium text-[var(--accent-fg)] hover:underline"
+            onClick={() => openTask(s.taskId!)}>{index + 1}. {s.goal} <ArrowUpRight aria-hidden className="inline size-3" /></button>
+            : <span>{index + 1}. {s.goal}</span>}
+          <p className={small}><code>{s.externalId}</code> · {t(s.status === 'pending' ? 'order.status.waiting' :
+            s.status === 'eligible' ? 'order.home.planReady' : `order.status.${s.status}`)}</p>
+          {!!s.dependsOn.length && <p className={small}>{t('order.predecessors')} · {s.dependsOn.join(', ')}</p>}
+        </li>)}
+      </ol>}
+    </>}
   </div>;
 }

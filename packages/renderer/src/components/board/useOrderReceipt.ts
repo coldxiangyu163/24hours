@@ -34,6 +34,7 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
   useEffect(() => {
     let active = true;
     let request: AbortController | undefined;
+    let waiting = true;
     const recipients = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
@@ -45,6 +46,7 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
         if (active && !controller.signal.aborted) {
           recipients.clear();
           if (!matchesOrder(receipt, workspaceId, taskId, id)) { setView({ loading: false, error: true }); return; }
+          waiting = receipt.status === 'waiting' || receipt.blockers.includes('LANE_BUSY') || receipt.blockers.includes('PLAN_PAUSED');
           if (!receipt.merged) {
             recipients.add(receipt.owner.paneId);
             for (const vote of receipt.reviewers) recipients.add(vote.member.paneId);
@@ -74,7 +76,9 @@ export function useOrderReceipt(workspaceId: string, taskId: string, id: string)
         if (current !== previous) invalidate();
         return;
       }
-      if (e.type === 'board:updated' && e.workspaceId === workspaceId && (e.taskId === taskId || !e.taskId) ||
+      // Another task can claim or free the local target while this order is open.
+      if (e.type === 'board:updated' && e.workspaceId === workspaceId && (waiting || e.taskId === taskId || !e.taskId) ||
+          waiting && e.type === 'delivery:updated' && e.workspaceId === workspaceId && e.topic === 'plans' ||
           e.type === 'handoff:created' && e.workspaceId === workspaceId && e.handoff.taskId === taskId ||
           e.type === 'workspace:updated' && e.workspaceId === workspaceId) invalidate();
     });

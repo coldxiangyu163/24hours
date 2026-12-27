@@ -17,7 +17,7 @@ function classify(
   if (blockers.includes('ORDER_RETIRED')) return ['retired', 'inspect_history'];
   if (blockers.includes('MERGE_UNCONFIRMED') || blockers.includes('MERGE_FINALIZATION_PENDING')) return ['unknown', 'inspect_local_merge'];
   if (accepted) return ['accepted', 'confirm_local_merge'];
-  if (current.phase === 'waiting' && !blockers.some(b => b !== 'LANE_BUSY')) return ['waiting', 'start_when_available'];
+  if (current.phase === 'waiting' && blockers.every(b => b === 'LANE_BUSY' || b === 'PLAN_PAUSED')) return ['waiting', 'start_when_available'];
   if (current.phase === 'waiting') return ['blocked', 'resolve_blocker'];
   if (blockers.some(b => b.endsWith('_UNCONFIRMED'))) return ['unknown', 'inspect_without_resending'];
   if (current.phase === 'baseline') return ['checking', 'await_reproduction'];
@@ -75,6 +75,7 @@ export async function readOrderReceipt(
         if (targetBranch !== workspace.defaultBranch ||
             await git.getHeadSha(workspace.repoPath, 'refs/heads/' + targetBranch) !== contract.baseSha) blockers.add('ORDER_BASE_CHANGED');
       } catch { blockers.add('ORDER_GIT_UNKNOWN'); }
+      if (record.plan && store.getPlan(record.plan.externalId)?.paused) blockers.add('PLAN_PAUSED');
       if (store.orderLaneOccupied(workspace.id, task.id)) blockers.add('LANE_BUSY');
     }
     if (current.phase === 'dispatching') blockers.add('DISPATCH_UNCONFIRMED');

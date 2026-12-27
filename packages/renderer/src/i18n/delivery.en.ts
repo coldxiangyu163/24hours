@@ -101,6 +101,7 @@ export const DELIVERY_EN = {
   'order.next.inspect_local_merge': 'Inspect local merge history before trying again.',
   'order.next.confirm_local_merge': 'Checks and reviews match the candidate. Local merge is a separate decision.',
   'order.next.start_when_available': 'Start when the previous task is complete.',
+  'order.next.readyToStart': 'Ready to start. Confirm the assignment to send it.',
   'order.next.inspect_without_resending': 'Check the original terminal and activity log. Avoid sending again.',
   'order.next.check_assignment': 'The assignment did not reach the developer. Confirm who should receive it.',
   'order.next.decide_rework': 'The attempt limit was reached. Review the evidence before deciding how to proceed.',
@@ -120,6 +121,7 @@ export const DELIVERY_EN = {
   'order.next.start_recipient': 'Start the stopped recipient to continue.',
 
   // Blocking conditions
+  'order.blocker.PLAN_PAUSED': 'This plan is paused. Resume it before starting the next assignment.',
   'order.blocker.ORDER_BASE_CHANGED': 'The target branch moved beyond the agreed base.',
   'order.blocker.ORDER_POLICY_CHANGED': 'Workspace verification or review settings changed.',
   'order.blocker.ORDER_REVIEWER_CHANGED': 'The reviewer or their client changed.',
@@ -163,6 +165,9 @@ export const DELIVERY_EN = {
   'order.home.availability': 'Team availability',
   'order.home.patrols': 'Patrols',
   'order.home.healthy': 'No decisions are waiting',
+  'order.home.partial': 'No decisions in the records shown. Earlier work has not been checked.',
+  'order.home.queued': 'Waiting to start · {n}',
+  'order.home.planPending': 'Confirm the next step',
   'order.home.empty': 'No merges in this period.',
   'order.home.emptyWork': 'No open orders.',
   'order.home.board': 'Open board',
